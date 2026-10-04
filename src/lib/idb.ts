@@ -1,6 +1,7 @@
 
 import { openDB, type DBSchema, type IDBPDatabase } from "idb";
 import type { Podcast } from "./types";
+import { announceDownloadChange } from "./download-events";
 
 const DB_NAME = "audio-db";
 const DB_VERSION = 2;
@@ -67,7 +68,7 @@ export async function saveAudio(podcast: Podcast, blob: Blob) {
   const dbInstance = await db;
   
   // Try to fetch cover art and save it offline inside the podcast metadata
-  let updatedPodcast = { ...podcast };
+  const updatedPodcast = { ...podcast };
   if (podcast.coverArt && !podcast.coverArt.startsWith('data:')) {
     const base64Cover = await fetchAsBase64(podcast.coverArt);
     if (base64Cover) {
@@ -75,7 +76,12 @@ export async function saveAudio(podcast: Podcast, blob: Blob) {
     }
   }
 
-  return dbInstance.put(STORE_NAME, { id: podcast.id, podcast: updatedPodcast, blob });
+  await dbInstance.put(STORE_NAME, { id: podcast.id, podcast: updatedPodcast, blob });
+
+  // Everything that shows a downloaded badge subscribes to this instead of
+  // polling IndexedDB, so a download is reflected immediately rather than up
+  // to three seconds later.
+  announceDownloadChange({ type: "added", podcastId: podcast.id });
 }
 
 export async function getAudio(podcastId: string): Promise<Blob | null> {
@@ -132,6 +138,14 @@ export async function getDownloadedPodcasts(): Promise<Podcast[]> {
   return [...podcasts.values()];
 }
 
+/**
+ * Removes the downloaded audio file and the cover stored with it.
+ *
+ * Only the file goes. Playback progress and the listening history record that
+ * an episode was heard, not that it was downloaded, so they deliberately
+ * survive: deleting a download must not throw away listening history, and the
+ * listener can always download the episode again from where they left off.
+ */
 export async function deleteAudio(podcastId: string) {
   const db = getDb();
   if (!db) return;
@@ -141,6 +155,8 @@ export async function deleteAudio(podcastId: string) {
   if (dbInstance.objectStoreNames.contains(LEGACY_STORE_NAME)) {
     await dbInstance.delete(LEGACY_STORE_NAME, podcastId);
   }
+
+  announceDownloadChange({ type: "removed", podcastId });
 }
 
 export async function deleteAudios(podcastIds: string[]) {
@@ -160,6 +176,13 @@ export async function deleteAudios(podcastIds: string[]) {
       ),
     );
     await tx.done;
+
+  // One event per file, not "cleared". A bulk delete that announces `cleared`
+  // tells every listener the whole library is empty, so the other open tabs
+  // and the storage totals blanked out over a two-file delete.
+  for (const podcastId of podcastIds) {
+    announceDownloadChange({ type: "removed", podcastId });
+  }
 }
 
 export type DownloadedAudioBackupRecord = {
@@ -238,6 +261,10 @@ export async function clearDownloadedAudios() {
   const tx = dbInstance.transaction(storeNames, "readwrite");
   await Promise.all(storeNames.map((storeName) => tx.objectStore(storeName).clear()));
   await tx.done;
+
+  // Without this the listener never learns the library emptied, so the
+  // Downloads page keeps listing files that are gone until the next reload.
+  announceDownloadChange({ type: "cleared" });
 }
 
 export async function importDownloadedAudiosFromBackup(
