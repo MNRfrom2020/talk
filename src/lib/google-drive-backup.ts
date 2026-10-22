@@ -1,6 +1,11 @@
 import {
-  clearDownloadedAudios,
-} from "./idb";
+  getUserPlaylists,
+  saveUserPlaylist,
+  getFavoritePredefinedIds,
+  saveFavoritePredefinedIds,
+} from "./favoritesDB";
+import { getHistory, addToHistory } from "./listeningHistoryDB";
+import { getAllProgress, saveProgress } from "./audioProgressDB";
 
 const GOOGLE_DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.appdata";
 const GOOGLE_SCRIPT_SRC = "https://accounts.google.com/gsi/client";
@@ -8,7 +13,18 @@ const DRIVE_FILE_NAME = "mnr-talk-backup.json";
 const BACKUP_SETTINGS_KEY = "mnr_google_drive_backup_settings";
 const SESSION_ACCESS_TOKEN_KEY = "mnr_google_drive_access_token";
 const SESSION_ACCESS_TOKEN_EXPIRY_KEY = "mnr_google_drive_access_token_expiry";
-const EXCLUDED_LOCAL_STORAGE_KEYS = new Set([BACKUP_SETTINGS_KEY]);
+const MNR_OAUTH_STATE_KEY = "mnr_oauth_state";
+
+// Nothing here identifies a person. `user_profile` holds the MNR ID name,
+// email and role, and it is base64 — not encryption — so keeping it out of
+// the backup keeps personal data out of Google Drive. The OAuth state is
+// excluded too: restoring a stale one would break the next login's CSRF
+// check.
+const EXCLUDED_LOCAL_STORAGE_KEYS = new Set([
+  BACKUP_SETTINGS_KEY,
+  "user_profile",
+  MNR_OAUTH_STATE_KEY,
+]);
 
 export type AutoBackupFrequency = "off" | "daily" | "weekly";
 
@@ -20,10 +36,25 @@ export type GoogleDriveBackupSettings = {
   lastRestoreAt?: string;
 };
 
+/**
+ * Audio-related state only: what was listened to, what was favourited, which
+ * playlists exist, and how far each episode was. Downloaded audio is
+ * deliberately excluded — the blobs are large and are a property of one
+ * device, not of the account.
+ */
+type AudioDataBackup = {
+  playlists: unknown[];
+  favoritePredefinedIds: string[];
+  history: unknown[];
+  progress: Record<string, number>;
+};
+
 type BackupPayload = {
-  version: 1;
+  // v1 predates the audio data; those files still restore their settings.
+  version: 1 | 2;
   exportedAt: string;
   localStorage: Record<string, string>;
+  audioData?: AudioDataBackup;
 };
 
 type TokenResponse = {
@@ -287,27 +318,97 @@ const getBackupPayload = async (): Promise<BackupPayload> => {
   }
 
   return {
-    version: 1,
+    version: 2,
     exportedAt: new Date().toISOString(),
     localStorage: localStorageSnapshot,
+    audioData: await collectAudioData(),
   };
+};
+
+/**
+ * Reads the audio-related state out of IndexedDB. Downloaded audio is not
+ * included on purpose: the blobs are large and belong to a single device.
+ */
+const collectAudioData = async (): Promise<AudioDataBackup> => {
+  try {
+    const [playlists, favoritePredefinedIds, history, progress] = await Promise.all([
+      getUserPlaylists(),
+      getFavoritePredefinedIds(),
+      getHistory(),
+      getAllProgress(),
+    ]);
+    return { playlists, favoritePredefinedIds, history, progress };
+  } catch (error) {
+    console.error("Could not read audio data for backup:", error);
+    return { playlists: [], favoritePredefinedIds: [], history: [], progress: {} };
+  }
 };
 
 const replaceLocalAppData = async (payload: BackupPayload) => {
   const incomingLocalStorage = payload.localStorage || {};
-
+  // Only write back keys we know are safe, and never the identity blob: a
+  // tampered backup file must not be able to plant a profile (or an admin
+  // role) on this device.
   for (const key of Object.keys(localStorage)) {
-    if (EXCLUDED_LOCAL_STORAGE_KEYS.has(key)) {
-      continue;
-    }
+    if (EXCLUDED_LOCAL_STORAGE_KEYS.has(key)) continue;
     localStorage.removeItem(key);
   }
-
-  Object.entries(incomingLocalStorage).forEach(([key, value]) => {
+  for (const [key, value] of Object.entries(incomingLocalStorage)) {
+    if (EXCLUDED_LOCAL_STORAGE_KEYS.has(key)) continue;
+    if (typeof value !== "string") continue;
     localStorage.setItem(key, value);
-  });
+  }
 
-  await clearDownloadedAudios();
+  // Restore the audio data. Downloaded audio is intentionally left alone —
+  // it was never backed up, so there is nothing to restore, and wiping it
+  // used to destroy every offline episode for no reason.
+  await restoreAudioData(payload.audioData);
+};
+
+const restoreAudioData = async (audioData?: AudioDataBackup) => {
+  if (!audioData) {
+    console.warn("Backup file has no audio data (older format). Settings restored only.");
+    return;
+  }
+
+  try {
+    if (Array.isArray(audioData.playlists)) {
+      for (const playlist of audioData.playlists) {
+        if (!playlist || typeof playlist !== "object") continue;
+        // Upsert: this keeps anything created on this device after the
+        // backup was taken, while still overwriting matching entries.
+        await saveUserPlaylist(playlist as Parameters<typeof saveUserPlaylist>[0]);
+      }
+    }
+
+    if (Array.isArray(audioData.favoritePredefinedIds)) {
+      await saveFavoritePredefinedIds(
+        audioData.favoritePredefinedIds.filter((id) => typeof id === "string"),
+      );
+    }
+
+    if (Array.isArray(audioData.history)) {
+      // addToHistory keeps the 50-item cap, so restore oldest first.
+      for (const podcast of audioData.history) {
+        if (podcast && typeof podcast === "object") {
+          await addToHistory(podcast as Parameters<typeof addToHistory>[0]);
+        }
+      }
+    }
+
+    if (audioData.progress && typeof audioData.progress === "object") {
+      for (const [podcastId, currentTime] of Object.entries(audioData.progress)) {
+        if (typeof currentTime === "number" && Number.isFinite(currentTime)) {
+          await saveProgress(podcastId, currentTime, currentTime + 60);
+        }
+      }
+    }
+  } catch (error) {
+    console.error("Could not restore audio data:", error);
+    throw new Error(
+      "Could not restore your playlists, favourites and history. Your downloads were left untouched.",
+    );
+  }
 };
 
 export const connectGoogleDriveBackup = async () => {
@@ -392,7 +493,8 @@ export const restoreBackupFromGoogleDrive = async () => {
   );
   const payload = (await response.json()) as BackupPayload;
 
-  if (!payload || payload.version !== 1) {
+  // v1 files predate the audio data and still restore their settings.
+  if (!payload || (payload.version !== 1 && payload.version !== 2)) {
     throw new Error("Backup file format is not supported.");
   }
 
@@ -430,7 +532,10 @@ export const shouldRunAutoBackup = (settings: GoogleDriveBackupSettings) => {
   return Date.now() - lastBackup >= intervalToMs[settings.autoBackupFrequency];
 };
 
-export const maybeRunSilentAutoBackup = async () => {
+export const maybeRunSilentAutoBackup = async (): Promise<{
+  ran: boolean;
+  lastBackupAt?: string;
+}> => {
   const settings = getGoogleDriveBackupSettings();
   if (!settings.connected || !shouldRunAutoBackup(settings)) {
     return { ran: false };

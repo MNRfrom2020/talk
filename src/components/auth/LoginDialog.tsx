@@ -2,6 +2,7 @@
 
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useState, type ReactNode } from "react";
+import { startMnrIdLogin } from "@/lib/mnr-auth";
 import { useForm } from "react-hook-form";
 import * as z from "zod";
 
@@ -24,8 +25,6 @@ import {
   FormMessage,
 } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
-import { useToast } from "@/hooks/use-toast";
-import { useUser } from "@/context/UserContext";
 
 const formSchema = z.object({
   identifier: z.string().min(1, { message: "ইউজারনেম অথবা ইমেইল আবশ্যক।" }),
@@ -34,8 +33,6 @@ const formSchema = z.object({
 
 export function LoginDialog({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false);
-  const { loginUser } = useUser();
-  const { toast } = useToast();
 
   const form = useForm<z.infer<typeof formSchema>>({
     resolver: zodResolver(formSchema),
@@ -45,21 +42,12 @@ export function LoginDialog({ children }: { children: ReactNode }) {
     },
   });
 
-  async function onSubmit(values: z.infer<typeof formSchema>) {
-    try {
-      await loginUser(values.identifier, values.password);
-      setOpen(false);
-      toast({
-        title: "লগইন সফল হয়েছে",
-        description: "আপনাকে স্বাগতম!",
-      });
-    } catch (error: any) {
-      toast({
-        variant: "destructive",
-        title: "লগইন ব্যর্থ হয়েছে",
-        description: error.message || "একটি অপ্রত্যাশিত ত্রুটি ঘটেছে।",
-      });
-    }
+  async function onSubmit(_values: z.infer<typeof formSchema>) {
+    // See Login.tsx: the credential form no longer authenticates anyone, so
+    // it hands off to MNR ID rather than claiming a success that never
+    // happened.
+    setOpen(false);
+    startMnrIdLogin();
   }
 
   return (

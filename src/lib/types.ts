@@ -8,6 +8,14 @@ export type Podcast = {
   coverArtHint: string;
   audioUrl: string;
   created_at: string;
+  /**
+   * Alternate mirrors, tried in order when the primary URL cannot be used.
+   * Primary stays authoritative: coverArt/audioUrl are always tried first.
+   */
+  coverArtSources?: string[] | null;
+  audioSources?: string[] | null;
+  /** Length in seconds, stored by the admin scan. Null when not known yet. */
+  duration?: number | null;
 };
 
 export type Playlist = {

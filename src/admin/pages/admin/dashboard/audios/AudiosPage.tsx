@@ -3,8 +3,9 @@ import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { getArtists, getCategories, getPaginatedPodcasts } from "@admin/lib/data";
 import { AudiosDataTable } from "@admin/components/admin/audios/DataTable";
+import DurationBackfill from "@admin/components/admin/audios/DurationBackfill";
 import { columns } from "@admin/components/admin/audios/columns";
-import { Artist, Category, Podcast } from "@admin/lib/types";
+import type { Artist, Category, Podcast } from "@admin/lib/types";
 
 const ITEMS_PER_PAGE = 20;
 
@@ -48,12 +49,16 @@ export default function AudiosPage() {
       <h1 className="font-headline mb-6 text-3xl font-bold tracking-tight">
         অডিওসমূহ
       </h1>
+      <div className="mb-6">
+        <DurationBackfill />
+      </div>
       <AudiosDataTable
         columns={columns}
         data={data.podcasts}
         artists={artists}
         categories={categories}
         pageCount={totalPages}
+        onRefresh={fetchData}
       />
     </main>
   );

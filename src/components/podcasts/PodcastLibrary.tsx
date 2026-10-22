@@ -1,30 +1,21 @@
 
 import { usePodcast } from "@/context/PodcastContext";
-import PodcastCard from "./PodcastCard";
 import { cn } from "@/lib/utils";
 import { useMemo, useState, useEffect, useRef, useCallback } from "react";
-import type { Podcast } from "@/lib/types";
 import { usePlaylist } from "@/context/PlaylistContext";
 import PlaylistCard from "../playlists/PlaylistCard";
+import PodcastRow, { ROW_ITEM } from "./PodcastRow";
 import CategorySection from "./CategorySection";
 import ForYouSection from "./ForYouSection";
 import { Loader2 } from "lucide-react";
-import { Button } from "../ui/button";
 
-const INITIAL_VISIBLE_SECTIONS = 10;
-const SECTION_INCREMENT = 10;
-
-const getItemsPerRow = () => {
-  if (typeof window === "undefined") {
-    return 6; // Default for server-side rendering
-  }
-  if (window.innerWidth >= 1536) return 6; // 2xl
-  if (window.innerWidth >= 1280) return 5; // xl
-  if (window.innerWidth >= 1024) return 4; // lg
-  if (window.innerWidth >= 768) return 3; // md
-  if (window.innerWidth >= 640) return 3; // sm
-  return 2; // mobile
-};
+// Only the first few sections render initially. Ten sections at six cards each
+// meant sixty <img> elements on one screen, and the browser started fetching
+// all sixty cover images at once — about 3.6 MB before the listener had looked
+// at anything. Further sections appear as the user scrolls, which is also what
+// the IntersectionObserver below already does.
+const INITIAL_VISIBLE_SECTIONS = 3;
+const SECTION_INCREMENT = 3;
 
 
 // Fisher-Yates (aka Knuth) Shuffle
@@ -65,12 +56,6 @@ export default function PodcastLibrary({
   const sectionLoaderRef = useRef<HTMLDivElement>(null);
   const [isSectionLoading, setIsSectionLoading] = useState(false);
   const [isClient, setIsClient] = useState(false);
-  
-  const [itemsPerRow, setItemsPerRow] = useState(getItemsPerRow());
-  const [visiblePlaylistsCount, setVisiblePlaylistsCount] = useState(itemsPerRow);
-  const [isPlaylistsExpanded, setIsPlaylistsExpanded] = useState(false);
-  const [isPlaylistLoading, setIsPlaylistLoading] = useState(false);
-  const playlistLoaderRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setIsClient(true);
@@ -141,67 +126,6 @@ export default function PodcastLibrary({
       }
     };
   }, [hasMoreSections, isSectionLoading, loadMoreSections]);
-  
-   useEffect(() => {
-    const handleResize = () => {
-      const newItemsPerRow = getItemsPerRow();
-      setItemsPerRow(newItemsPerRow);
-      if (!isPlaylistsExpanded) {
-        setVisiblePlaylistsCount(newItemsPerRow);
-      }
-    };
-
-    window.addEventListener("resize", handleResize);
-    handleResize();
-
-    return () => window.removeEventListener("resize", handleResize);
-  }, [isPlaylistsExpanded]);
-
-  const displayedPlaylists = predefinedPlaylists.slice(0, visiblePlaylistsCount);
-  const hasMorePlaylists = predefinedPlaylists.length > visiblePlaylistsCount;
-
-  const handleToggleSeeAllPlaylists = () => {
-    if (isPlaylistsExpanded) {
-        setIsPlaylistsExpanded(false);
-        setVisiblePlaylistsCount(itemsPerRow);
-    } else {
-        setIsPlaylistsExpanded(true);
-        setVisiblePlaylistsCount(itemsPerRow * 3);
-    }
-  };
-
-  const loadMorePlaylists = useCallback(() => {
-    if (isPlaylistLoading) return;
-    setIsPlaylistLoading(true);
-    setTimeout(() => {
-      setVisiblePlaylistsCount(prev => Math.min(prev + itemsPerRow, predefinedPlaylists.length));
-      setIsPlaylistLoading(false);
-    }, 500); 
-  }, [isPlaylistLoading, itemsPerRow, predefinedPlaylists.length]);
-
-  useEffect(() => {
-    if (!isPlaylistsExpanded || !hasMorePlaylists) return;
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries[0].isIntersecting) {
-          loadMorePlaylists();
-        }
-      },
-      { rootMargin: "200px" },
-    );
-
-    const currentLoaderRef = playlistLoaderRef.current;
-    if (currentLoaderRef) {
-      observer.observe(currentLoaderRef);
-    }
-
-    return () => {
-      if (currentLoaderRef) {
-        observer.unobserve(currentLoaderRef);
-      }
-    };
-  }, [isPlaylistsExpanded, hasMorePlaylists, loadMorePlaylists]);
 
 
   if (!isClient) {
@@ -226,44 +150,48 @@ export default function PodcastLibrary({
         )}
         
         {/* Fixed Section 1: Recently Added */}
-        <CategorySection title="Recently Added" podcasts={podcasts} type="recent" />
+        <CategorySection
+          title="Recently Added"
+          podcasts={podcasts}
+          type="recent"
+          layout="row"
+        />
 
         {/* Fixed Section 2: For You (Personalized Suggestions) */}
         <ForYouSection />
 
-        {/* Fixed Section 3: Playlists */}
+        {/* Fixed Section 3: Playlists
+            The whole list is already in memory — this section never paged — so
+            the row needs no sentinel, only the scroll. */}
         {predefinedPlaylists.length > 0 && (
-          <section>
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="font-headline text-2xl font-bold tracking-tight">
-                Playlists
-              </h2>
-              {predefinedPlaylists.length > itemsPerRow && (
-                 <Button variant="link" onClick={handleToggleSeeAllPlaylists}>
-                  {isPlaylistsExpanded ? "Show less" : "See all"}
-                </Button>
-              )}
-            </div>
-            <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 sm:gap-6 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6">
-              {displayedPlaylists.map((playlist) => (
-                <PlaylistCard key={playlist.id} playlist={playlist} />
-              ))}
-               {isPlaylistsExpanded && isPlaylistLoading && <Loader />}
-            </div>
-             <div ref={playlistLoaderRef} />
-          </section>
+          <PodcastRow title="Playlists">
+            {predefinedPlaylists.map((playlist) => (
+              <div key={playlist.id} className={ROW_ITEM}>
+                <PlaylistCard playlist={playlist} />
+              </div>
+            ))}
+          </PodcastRow>
         )}
 
         {/* Fixed Section 4: Quran */}
-        <CategorySection title="Quran" type="quran" name="Quran" />
+        <CategorySection
+          title="Quran"
+          type="quran"
+          name="Quran"
+          layout="row"
+        />
 
         {/* Shuffled Dynamic Sections (Lazy Loaded) */}
-        {displayedSections.map((section) => (
+        {displayedSections.map((section, sectionIndex) => (
           <CategorySection
             key={`${section.type}-${section.name}`}
             title={section.name}
             type={section.type}
             name={section.name}
+            layout="row"
+            // Only the topmost section's first cover is the page's largest
+            // paint; the rest load at their own pace.
+            isFirstOnPage={sectionIndex === 0}
           />
         ))}
 

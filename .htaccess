@@ -1,23 +1,69 @@
-# cPanel Configuration (.htaccess)
+# Single Page Application (SPA) Apache / cPanel Configuration
 
 # Disable directory browsing
 Options -Indexes
 
-# 1. Protect sensitive files
+# Disable PHP engine execution for security
+<IfModule mod_php7.c>
+    php_flag engine off
+</IfModule>
+<IfModule mod_php.c>
+    php_flag engine off
+</IfModule>
+
+# ─── Security headers ─────────────────────────────────────────────
+# The admin panel is authenticated in the browser, so without these it
+# can be framed or embedded and its buttons click-jacked. frame-ancestors
+# 'none' is the modern equivalent of X-Frame-Options.
+<IfModule mod_headers.c>
+    Header always set X-Content-Type-Options "nosniff"
+    Header always set X-Frame-Options "DENY"
+    Header always set Referrer-Policy "strict-origin-when-cross-origin"
+    Header always set Permissions-Policy "geolocation=(), microphone=(), camera=(), interest-cohort=()"
+    Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains"
+    # Allow only the app's own assets plus the hosts it actually talks to.
+    # No script hashes: the only inline scripts ever seen here were injected by
+    # Cloudflare (JS Detections / Rocket Loader), and they embed the request's
+    # Ray ID, so the hash changes on every single request and can never be
+    # allow-listed. Blocking them is the intended behaviour — turn those
+    # features off in the Cloudflare dashboard instead of re-adding hashes.
+    # The build itself ships no inline scripts, so 'self' is enough.
+    Header always set Content-Security-Policy "default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data:; img-src 'self' data: https:; media-src 'self' blob: https:; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://id.mnr.bd https://accounts.google.com https://www.googleapis.com https://archive.org https://*.archive.org https://gitlab.com https://raw.githubusercontent.com https://*.githubusercontent.com https://cdn.jsdelivr.net; frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self' https://id.mnr.bd"
+</IfModule>
+
+# Protect sensitive environment and configuration files.
+# Uses Apache 2.4 syntax, with a 2.2 fallback for older hosts.
 <FilesMatch "^\.env">
-    Order allow,deny
-    Deny from all
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order allow,deny
+        Deny from all
+    </IfModule>
 </FilesMatch>
 
-# Protect other config files
-<FilesMatch "^(package\.json|package-lock\.json|tsconfig\.json|vite\.config\.ts|biome\.json|apphosting\.yaml|next\.config\.ts)$">
-    Order allow,deny
-    Deny from all
+<FilesMatch "^(package\.json|package-lock\.json|tsconfig.*\.json|vite\.config\.ts|next\.config\.ts|biome\.json|components\.json|tailwind\.config\.ts|postcss\.config\.mjs|apphosting\.yaml|run_migration\.sh|errors\.txt|\.modified|\.codex)$">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order allow,deny
+        Deny from all
+    </IfModule>
 </FilesMatch>
 
-# 2. React Router Fallback
-# All requests that are not for actual files or directories
-# should be handled by index.html
+# Never serve the repository or its history.
+<IfModule mod_rewrite.c>
+    RewriteRule ^\.git(?:/|$) - [F,L]
+    RewriteRule ^homeuser(?:/|$) - [F,L]
+    RewriteRule ^supabase(?:/|$) - [F,L]
+    RewriteRule ^\.idx(?:/|$) - [F,L]
+    RewriteRule ^\.vscode(?:/|$) - [F,L]
+</IfModule>
+
+# React Router / Client-Side SPA Fallback
+# All requests that do not match an existing file or directory are redirected to index.html
 <IfModule mod_rewrite.c>
   RewriteEngine On
   RewriteBase /

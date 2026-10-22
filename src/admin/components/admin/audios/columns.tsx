@@ -1,5 +1,5 @@
 
-import { ColumnDef } from "@tanstack/react-table";
+import type { ColumnDef } from "@tanstack/react-table";
 import { ArrowUpDown, MoreHorizontal, Trash2 } from "lucide-react";
 
 import { Button } from "@admin/components/ui/button";
@@ -26,14 +26,15 @@ import {
 import type { Podcast } from "@admin/lib/types";
 import { deletePodcast } from "@admin/lib/actions";
 import { useToast } from "@admin/hooks/use-toast";
-import * as React from "react";
 
 export const CellActions = ({
   row,
   onEdit,
+  onDeleted,
 }: {
   row: { original: Podcast };
   onEdit: (podcast: Podcast) => void;
+  onDeleted?: () => void;
 }) => {
   const podcast = row.original;
   const { toast } = useToast();
@@ -51,10 +52,9 @@ export const CellActions = ({
         title: "Podcast deleted",
         description: `"${podcast.title}" has been deleted.`,
       });
-      // In Vite, we'd need to trigger a refresh of the data here.
-      // Depending on the implementation, maybe a window.location.reload() 
-      // or a state update in the parent. For simplicity in this migration,
-      // I'll assume the user might want a more robust solution later.
+      // Refresh the list, otherwise the row stays on screen after a
+      // successful delete.
+      onDeleted?.();
     }
   };
 

@@ -10,7 +10,12 @@ import { Heart, Play, Share2, Download, Loader2, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useToast } from "@/hooks/use-toast";
-import { useParams } from "react-router-dom";
+import { ToastAction } from "@/components/ui/toast";
+import { useBulkDownload } from "@/hooks/use-bulk-download";
+import { subscribeToDownloads } from "@/lib/download-events";
+import { readJson, writeJson } from "@/lib/safe-storage";
+import { DownloadProgressDialog } from "@/components/player/DownloadProgressDialog";
+import { useNavigate, useParams } from "react-router-dom";
 import * as React from "react";
 import {
   Select,
@@ -22,7 +27,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { usePlayer } from "@/context/PlayerContext";
 import { useUser } from "@/context/UserContext";
-import { getDownloadedPodcastIds, saveAudio, deleteAudios, getDownloadedPodcasts } from "@/lib/idb";
+import { getDownloadedPodcastIds, deleteAudios, getDownloadedPodcasts } from "@/lib/idb";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -41,9 +46,13 @@ import PlaylistAudioGrid from "@/components/playlists/PlaylistAudioGrid";
 
 const PODCASTS_PER_PAGE = 20;
 
+const addedAt = (podcast: { created_at?: string | null }) =>
+  podcast.created_at ? new Date(podcast.created_at).getTime() : 0;
+
 const PlaylistPage = () => {
   const { playlistId = "" } = useParams();
-  const { user } = useUser();
+  const navigate = useNavigate();
+  const { user, loading: userLoading } = useUser();
   const { play, isExpanded } = usePlayer();
   const {
     getPlaylistById,
@@ -60,7 +69,9 @@ const PlaylistPage = () => {
   const [playlist, setPlaylist] = React.useState<any>(contextPlaylist);
   const [isPlaylistLoading, setIsPlaylistLoading] = React.useState(!contextPlaylist);
 
-  const [sortOrder, setSortOrder] = React.useState("oldest");
+  // A playlist's serial order is meaningful: 1, 2, 3... is the order the
+  // curator (or the user) arranged. It must be what you see on open.
+  const [sortOrder, setSortOrder] = React.useState("custom");
   const [searchTerm, setSearchTerm] = React.useState("");
   const [podcasts, setPodcasts] = React.useState<any[]>([]);
   const [offset, setOffset] = React.useState(0);
@@ -69,8 +80,12 @@ const PlaylistPage = () => {
   const [downloadState, setDownloadState] = React.useState<
     "idle" | "downloading" | "downloaded"
   >("idle");
-  const [downloadedIds, setDownloadedIds] = React.useState<string[]>([]);
   const [isDeleteAlertOpen, setIsDeleteAlertOpen] = React.useState(false);
+
+  // Bulk download progress and cancellation.
+  const { progress: bulkProgress, start: startDownload, cancel: cancelDownload, reset: resetDownload } =
+    useBulkDownload();
+  const [failedTitles, setFailedTitles] = React.useState<string[]>([]);
 
   // Both camelCase and snake_case check for safety
   const isPredefined = playlist?.isPredefined || playlist?.is_predefined || false;
@@ -110,42 +125,65 @@ const PlaylistPage = () => {
     }
   }, [contextPlaylist, playlistId]);
 
+  const playlistPodcastIdsStr = React.useMemo(
+    () => (playlist?.podcast_ids || playlist?.podcastIds || []).join(","),
+    [playlist?.podcast_ids, playlist?.podcastIds],
+  );
+
   React.useEffect(() => {
+    if (userLoading) return;
     if (playlist) {
       setOffset(0);
       setHasMore(true);
       setPodcasts([]);
       fetchPlaylistPodcasts(0);
     }
-  }, [playlist?.id]);
+  }, [playlist?.id, playlistPodcastIdsStr, userLoading]);
 
   const fetchPlaylistPodcasts = async (offsetToFetch: number) => {
     if (!playlist) return;
 
+    const idsArray: string[] = playlist.podcast_ids || playlist.podcastIds || [];
+
+    if (idsArray.length === 0) {
+      setPodcasts([]);
+      setHasMore(false);
+      return;
+    }
+
     setIsLoading(true);
     try {
-      let data: any[];
-      
-      // All playlists now use the same path: pass the playlist UUID directly.
-      // podcasts.php JOINs against both admin_playlist_items and playlist_items.
-      data = await fetchPodcasts({
-        action: "list",
-        playlist_id: playlist.id,
-        limit: PODCASTS_PER_PAGE,
-        offset: offsetToFetch,
-      });
-      
-      if (data.length < PODCASTS_PER_PAGE) {
+      // Both kinds of playlist go through the same path. `podcast_ids` is
+      // already sorted by sort_order (see mapPlaylistRow in api-client).
+      //
+      // The previous version passed playlist_id straight to the API, which
+      // filtered with `id IN (...)` and threw away sort_order — so the order
+      // came back arbitrary and episode 1 could appear anywhere, sometimes
+      // last. Fetching the IDs and restoring their order here is what makes
+      // serial 1 show first.
+      let data: any[] = [];
+
+      const pageIds = idsArray.slice(offsetToFetch, offsetToFetch + PODCASTS_PER_PAGE);
+      if (pageIds.length > 0) {
+        data = await fetchPodcasts({
+          action: "list",
+          podcast_ids: pageIds.join(","),
+        });
+        // Preserve the original order of podcast_ids
+        const dataMap = new Map(data.map((p) => [String(p.id), p]));
+        data = pageIds.map((id) => dataMap.get(String(id))).filter((p): p is any => !!p);
+      }
+
+      if (data.length < PODCASTS_PER_PAGE || offsetToFetch + PODCASTS_PER_PAGE >= idsArray.length) {
         setHasMore(false);
       }
-      setPodcasts(prev => offsetToFetch === 0 ? data : [...prev, ...data]);
+      setPodcasts((prev) => (offsetToFetch === 0 ? data : [...prev, ...data]));
     } catch (error) {
       console.error("Error fetching podcasts, attempting offline fallback:", error);
       try {
         const downloaded = await getDownloadedPodcasts();
-        const idsArray = playlist.podcast_ids || playlist.podcastIds || [];
         const playlistIds = new Set(idsArray.map(String));
-        const filtered = downloaded.filter(p => playlistIds.has(String(p.id)));
+        const filtered = downloaded.filter((p) => playlistIds.has(String(p.id)));
         setPodcasts(filtered);
         setHasMore(false);
       } catch (innerError) {
@@ -199,7 +237,8 @@ const PlaylistPage = () => {
     }
     switch (sortOrder) {
       case "custom":
-        // Keep backend sort_order from junction table — no client-side sort
+        // Already correct: predefined playlists are fetched ordered by
+        // sort_order, user playlists follow their stored podcast_ids order.
         break;
       case "a-z":
         result.sort((a, b) => a.title.localeCompare(b.title));
@@ -208,21 +247,28 @@ const PlaylistPage = () => {
         result.sort((a, b) => b.title.localeCompare(a.title));
         break;
       case "newest":
-        // Database is already newest first, so keep it as is
+        result.sort((a, b) => addedAt(b) - addedAt(a));
         break;
       case "oldest":
       default:
-        // Reverse to show oldest first
-        result.reverse();
+        // Sort by date explicitly. The incoming order is the curated playlist
+        // order, not the newest-first order, so it cannot be left as-is.
+        result.sort((a, b) => addedAt(a) - addedAt(b));
         break;
     }
     return result;
   }, [podcasts, sortOrder, searchTerm]);
 
+  // The poll below must not clobber an in-flight download: it used to set
+  // "downloaded"/"idle" every 3s, which re-enabled the button mid-download
+  // and, once a few files landed, routed the next click to the "delete all"
+  // confirmation.
+  const downloadInFlightRef = React.useRef(false);
+
   React.useEffect(() => {
     const checkDownloads = async () => {
       const ids = await getDownloadedPodcastIds();
-      setDownloadedIds(ids);
+      if (downloadInFlightRef.current) return;
       if (podcastsInPlaylist.length > 0 && podcastsInPlaylist.every(p => ids.includes(p.id))) {
         setDownloadState("downloaded");
       } else {
@@ -230,8 +276,10 @@ const PlaylistPage = () => {
       }
     };
     checkDownloads();
-    const interval = setInterval(checkDownloads, 3000);
-    return () => clearInterval(interval);
+    // Downloads announce themselves; no polling needed.
+    // Runs once on mount and again whenever an audio file is added or
+    // removed anywhere in the app, including another tab.
+    return subscribeToDownloads(() => {}, checkDownloads);
   }, [podcastsInPlaylist]);
 
   const handlePlayAll = () => {
@@ -243,6 +291,9 @@ const PlaylistPage = () => {
   const handleToggleFavorite = () => {
     if (playlist) {
       toggleFavorite(playlist.id);
+      setPlaylist((prev: any) =>
+        prev ? { ...prev, isFavorite: !prev.isFavorite } : prev
+      );
       toast({
         title: playlist.isFavorite ? "Removed from Saved" : "Added to Saved",
         description: `"${playlist.name}" has been ${
@@ -268,6 +319,7 @@ const PlaylistPage = () => {
     }
     if (podcastsInPlaylist.length === 0 || downloadState === "downloading") return;
 
+    downloadInFlightRef.current = true;
     setDownloadState("downloading");
     toast({
       title: "Starting Download",
@@ -288,16 +340,16 @@ const PlaylistPage = () => {
           });
           
           // Update the cache in localStorage
-          const cached = localStorage.getItem("podcast_playlists_all_offline_cache");
-          if (cached) {
-            const parsed = JSON.parse(cached);
+          const cached = readJson<any[]>("podcast_playlists_all_offline_cache", []);
+          if (Array.isArray(cached)) {
+            const parsed = cached;
             const updated = parsed.map((p: any) => {
               if (String(p.id) === String(playlist.id)) {
                 return { ...p, cover: base64Cover, coverArt: base64Cover, cover_art: base64Cover };
               }
               return p;
             });
-            localStorage.setItem("podcast_playlists_all_offline_cache", JSON.stringify(updated));
+            writeJson("podcast_playlists_all_offline_cache", updated);
           }
         }
       } catch (err) {
@@ -305,29 +357,49 @@ const PlaylistPage = () => {
       }
     }
 
-    let downloadedCount = 0;
-    for (const podcast of podcastsInPlaylist) {
-      if (!downloadedIds.includes(podcast.id)) {
-        try {
-          const response = await fetch(podcast.audioUrl);
-          if (!response.ok) throw new Error(`Failed to fetch ${podcast.title}`);
-          const blob = await response.blob();
-          await saveAudio(podcast, blob);
-          downloadedCount++;
-          toast({
-            title: `Downloaded: ${podcast.title}`,
-            description: `${downloadedCount} of ${podcastsInPlaylist.length} audios downloaded.`,
-          });
-        } catch (error) {
-          console.error(`Failed to download ${podcast.title}:`, error);
-        }
+    downloadInFlightRef.current = true;
+    setFailedTitles([]);
+    try {
+      // The shared hook owns the loop, the progress reporting and the cancel
+      // button. This used to be a hand-rolled loop that ran to completion with
+      // no way to stop it, showing one toast per episode along the way.
+      const result = await startDownload(podcastsInPlaylist);
+      if (!result) return;
+
+      // Out of room has to be named before "failed", or the listener reads a
+      // number and never learns the device is the problem.
+      if (result.outOfSpace) {
+        setDownloadState(result.completed > 0 ? "downloaded" : "idle");
+        toast({
+          title: "ফোনের জায়গা শেষ",
+          description: `${result.completed}টি সংরক্ষিত হয়েছে। স্টোরেজ থেকে কিছু মুছে আবার চেষ্টা করুন।`,
+          action: (
+            <ToastAction altText="স্টোরেজ খুলুন" onClick={() => navigate("/downloads?tab=storage")}>
+              স্টোরেজ খুলুন
+            </ToastAction>
+          ),
+        });
+        return;
       }
+
+      if (result.cancelled) {
+        setDownloadState("idle");
+        toast({
+          title: "ডাউনলোড বাতিল হয়েছে",
+          description: `${result.completed}টি অডিও সংরক্ষিত হয়েছে।`,
+        });
+        return;
+      }
+
+      if (result.failed > 0) {
+        setDownloadState(result.completed + result.skipped > 0 ? "downloaded" : "idle");
+        return;
+      }
+
+      setDownloadState("downloaded");
+    } finally {
+      downloadInFlightRef.current = false;
     }
-    setDownloadState("downloaded");
-    toast({
-      title: "All Downloads Complete",
-      description: `All audios in "${playlist?.name}" are available offline.`,
-    });
   };
 
   const handleDeleteAll = async () => {
@@ -491,6 +563,7 @@ const PlaylistPage = () => {
                       <PlaylistAudioGrid
                         podcasts={podcastsInPlaylist}
                         playlistId={playlist.id}
+                        canReorder={!searchTerm.trim()}
                         onRemove={
                           !isPredefined ? (pid) => onRemove(pid, playlist.id) : undefined
                         }
@@ -543,6 +616,16 @@ const PlaylistPage = () => {
         <ResumePlayButton />
         {!isExpanded && <BottomNavBar />}
       </div>
+      <DownloadProgressDialog
+        progress={bulkProgress}
+        title={playlist?.name ?? "ডাউনলোড"}
+        onCancel={cancelDownload}
+        onClose={() => {
+          resetDownload();
+          setFailedTitles([]);
+        }}
+        failedTitles={failedTitles}
+      />
       <AlertDialog open={isDeleteAlertOpen} onOpenChange={setIsDeleteAlertOpen}>
         <AlertDialogContent>
             <AlertDialogHeader>

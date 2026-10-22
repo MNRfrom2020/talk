@@ -35,7 +35,7 @@ const formSchema = z.object({
 });
 
 export function ProfileDialog({ children }: { children: ReactNode }) {
-  const { user, loginAsGuest } = useUser();
+  const { loginAsGuest } = useUser();
   const [open, setOpen] = useState(false);
   const [avatarPreview, setAvatarPreview] = useState<string | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement>(null);

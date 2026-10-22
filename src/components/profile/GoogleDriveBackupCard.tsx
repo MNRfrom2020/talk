@@ -146,7 +146,8 @@ export default function GoogleDriveBackupCard() {
       });
       toast({
         title: "Backup Complete",
-        description: "Your local data is now stored in Google Drive.",
+        description:
+          "Your playlists, favourites, listening history and settings are stored in Google Drive. Downloads stay on this device.",
       });
     } catch (error: any) {
       const message = error.message || "Backup failed.";
@@ -176,7 +177,8 @@ export default function GoogleDriveBackupCard() {
       refreshSettings();
       toast({
         title: "Restore Complete",
-        description: "Your local data has been replaced. The app will now reload.",
+        description:
+          "Your playlists, favourites, history and settings are back. Downloaded audio was left on this device.",
       });
       setTimeout(() => {
         window.location.reload();
@@ -224,7 +226,8 @@ export default function GoogleDriveBackupCard() {
           Google Drive Backup
         </CardTitle>
         <CardDescription>
-          Keep your local playlists, history, downloads, and settings backed up in your private Google Drive app data.
+          Keep your playlists, favourites, listening history and settings backed up in your private
+          Google Drive app data. Downloaded audio stays on this device and is not uploaded.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">

@@ -1,7 +1,7 @@
 
 
 import { AnimatePresence } from "framer-motion";
-import { useParams, useSearchParams, useNavigate } from "react-router-dom";
+import { useParams, useSearchParams } from "react-router-dom";
 import * as React from "react";
 import { Play } from "lucide-react";
 
@@ -18,17 +18,17 @@ import { usePodcast } from "@/context/PodcastContext";
 import CategorySection from "@/components/podcasts/CategorySection";
 import { Separator } from "@/components/ui/separator";
 import ResumePlayButton from "@/components/player/ResumePlayButton";
+import PodcastCover from "@/components/podcasts/PodcastCover";
 
 
 const PodcastPage = () => {
   const { podcastId = "" } = useParams();
-  const { play, autoPlay, isExpanded } = usePlayer();
+  const { play, autoPlay, isExpanded, currentTrack } = usePlayer();
   const { podcasts: allPodcasts } = usePodcast();
   const podcast = allPodcasts.find((p) => p.id === podcastId);
 
   const [searchParams] = useSearchParams();
   const isEmbedView = searchParams.get("embed") === "true";
-  const navigate = useNavigate();
 
   const relatedPodcasts = React.useMemo(() => {
     if (!podcast) return [];
@@ -67,10 +67,12 @@ const PodcastPage = () => {
 
 
   React.useEffect(() => {
-    if (podcast && !isEmbedView) {
-      autoPlay(podcast.id, allPodcasts);
-    }
-  }, [podcast, autoPlay, allPodcasts, isEmbedView]);
+    if (!podcast || isEmbedView) return;
+    // Already loaded (or playing) — re-running would revoke the audio source
+    // and restart the episode from the top.
+    if (currentTrack?.id === podcast.id) return;
+    autoPlay(podcast.id, allPodcasts);
+  }, [podcast, autoPlay, allPodcasts, isEmbedView, currentTrack?.id]);
 
   if (!podcast) {
     return (
@@ -106,8 +108,8 @@ const PodcastPage = () => {
       <div className="relative flex h-screen flex-col bg-background">
         <div className="flex flex-1 flex-col items-center justify-center gap-8 overflow-hidden p-8">
           <div className="relative w-full max-w-sm shrink-0 aspect-square">
-            <img
-              src={podcast.coverArt}
+            <PodcastCover
+              podcast={podcast}
               alt={podcast.title}
               className="rounded-md object-cover w-full h-full"
             />
@@ -153,8 +155,8 @@ const PodcastPage = () => {
               <main className="space-y-8 p-4 sm:p-6 lg:p-8 pb-24 md:pb-8">
                 <div className="mx-auto flex max-w-4xl flex-col items-center gap-8 md:flex-row md:items-start">
                   <div className="relative aspect-square w-full max-w-xs shrink-0">
-            <img
-              src={podcast.coverArt}
+            <PodcastCover
+              podcast={podcast}
               alt={podcast.title}
               className="rounded-lg object-cover w-full h-full"
             />

@@ -1,3 +1,4 @@
+import * as React from "react";
 
 
 
@@ -34,10 +35,15 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { useToast } from "@/hooks/use-toast";
+import { ToastAction } from "@/components/ui/toast";
+import { useBulkDownload } from "@/hooks/use-bulk-download";
+import { subscribeToDownloads } from "@/lib/download-events";
+import { readJson, writeJson } from "@/lib/safe-storage";
+import { DownloadProgressDialog } from "@/components/player/DownloadProgressDialog";
 import { Button } from "../ui/button";
 import { cn } from "@/lib/utils";
 import PlaylistCover from "./PlaylistCover";
-import { getDownloadedPodcastIds, saveAudio, deleteAudios } from "@/lib/idb";
+import { getDownloadedPodcastIds, deleteAudios } from "@/lib/idb";
 
 type DownloadState = "idle" | "downloading" | "downloaded";
 
@@ -49,7 +55,6 @@ export default function PlaylistCard({ playlist }: PlaylistCardProps) {
   const { podcasts, fetchPodcasts } = usePodcast();
   const { getPodcastsForPlaylist, deletePlaylist, toggleFavorite, FAVORITES_PLAYLIST_ID } = usePlaylist();
   const [isAlertOpen, setIsAlertOpen] = useState(false);
-  const [isDeleteDownloadOpen, setIsDeleteDownloadOpen] = useState(false);
   const { toast } = useToast();
   const [downloadState, setDownloadState] = useState<DownloadState>("idle");
   const [playlistPodcasts, setPlaylistPodcasts] = useState<Podcast[]>([]);
@@ -62,47 +67,62 @@ export default function PlaylistCard({ playlist }: PlaylistCardProps) {
     getPodcastsForPlaylist(playlist.id, podcasts).length;
 
   // All playlists now use the same fetch target: the playlist UUID.
-  // podcasts.php JOINs against both admin_playlist_items and playlist_items.
-  const playlistFetchTarget = playlist.id;
+  // The type only declares `podcast_ids`; `podcastIds` was never a real
+  // field, so it was always undefined here.
+  const idsArray: string[] = playlist.podcast_ids || [];
+  const idsStr = idsArray.join(",");
 
   // 🎯 Load first 4 podcasts for cover display if not already loaded
   useEffect(() => {
-    // Only fetch if: playlist has audios AND we don't have podcasts loaded yet
     if (audioCount > 0 && playlistPodcasts.length === 0) {
-      // Check if podcasts are already in context
       const contextPodcasts = getPodcastsForPlaylist(playlist.id, podcasts);
       if (contextPodcasts.length > 0) {
         setPlaylistPodcasts(contextPodcasts);
-      } else if (playlistFetchTarget) {
-        // Fetch first 4 podcasts for cover display
+      } else if (playlist.isPredefined) {
         fetchPodcasts({
           action: "list",
-          playlist_id: playlistFetchTarget,
+          playlist_id: playlist.id,
           limit: 4,
-          offset: 0
-        }).then(setPlaylistPodcasts);
+          offset: 0,
+        }).then(setPlaylistPodcasts)
+          .catch(() => setPlaylistPodcasts([]));
+      } else if (idsArray.length > 0) {
+        fetchPodcasts({
+          action: "list",
+          podcast_ids: idsArray.slice(0, 4).join(","),
+        }).then(setPlaylistPodcasts)
+          .catch(() => setPlaylistPodcasts([]));
       }
     }
-  }, [playlist.id, audioCount, playlistFetchTarget, podcasts]);
+  }, [playlist.id, audioCount, playlist.isPredefined, idsStr, podcasts]);
 
   // 🎯 Load ALL podcasts for download functionality
   useEffect(() => {
     if (audioCount > 0 && allPlaylistPodcasts.length === 0) {
-      // Check if all podcasts are already in context
       const contextPodcasts = getPodcastsForPlaylist(playlist.id, podcasts);
       if (contextPodcasts.length === audioCount) {
         setAllPlaylistPodcasts(contextPodcasts);
-      } else if (playlistFetchTarget) {
-        // Need to fetch all podcasts (not just first 4)
+      } else if (playlist.isPredefined) {
         fetchPodcasts({
           action: "list",
-          playlist_id: playlistFetchTarget,
+          playlist_id: playlist.id,
           limit: audioCount,
-          offset: 0
-        }).then(setAllPlaylistPodcasts);
+          offset: 0,
+        }).then(setAllPlaylistPodcasts)
+          .catch(() => setAllPlaylistPodcasts([]));
+      } else if (idsArray.length > 0) {
+        fetchPodcasts({
+          action: "list",
+          podcast_ids: idsStr,
+        }).then(setAllPlaylistPodcasts)
+          .catch(() => setAllPlaylistPodcasts([]));
       }
     }
-  }, [playlist.id, audioCount, playlistFetchTarget, podcasts, playlistPodcasts]);
+  }, [playlist.id, audioCount, playlist.isPredefined, idsStr, podcasts, playlistPodcasts]);
+
+  // A running download must not be reset by the 3s poll, or the button
+  // re-enables mid-transfer and a second copy of the loop can start.
+  const downloadInFlightRef = React.useRef(false);
 
   useEffect(() => {
     const checkDownloads = async () => {
@@ -111,6 +131,7 @@ export default function PlaylistCard({ playlist }: PlaylistCardProps) {
         return;
       }
       const downloadedIds = await getDownloadedPodcastIds();
+      if (downloadInFlightRef.current) return;
       // Check if ALL podcasts in the playlist are downloaded (use allPlaylistPodcasts)
       if (allPlaylistPodcasts.length > 0 && allPlaylistPodcasts.every(p => downloadedIds.includes(p.id))) {
         setDownloadState("downloaded");
@@ -123,8 +144,10 @@ export default function PlaylistCard({ playlist }: PlaylistCardProps) {
     };
 
     checkDownloads();
-    const interval = setInterval(checkDownloads, 3000);
-    return () => clearInterval(interval);
+    // Downloads announce themselves; no polling needed.
+    // Runs once on mount and again whenever an audio file is added or
+    // removed anywhere in the app, including another tab.
+    return subscribeToDownloads(() => {}, checkDownloads);
   }, [audioCount, allPlaylistPodcasts]);
 
   const handleDelete = (e: React.MouseEvent) => {
@@ -144,6 +167,11 @@ export default function PlaylistCard({ playlist }: PlaylistCardProps) {
     setIsAlertOpen(false);
   };
   
+  // Bulk download progress and cancellation.
+  const { progress: bulkProgress, start: startDownload, cancel: cancelDownload, reset: resetDownload } =
+    useBulkDownload();
+  const [failedTitles, setFailedTitles] = React.useState<string[]>([]);
+
   const handleToggleFavorite = (e: React.MouseEvent) => {
     e.stopPropagation();
     e.preventDefault();
@@ -156,8 +184,9 @@ export default function PlaylistCard({ playlist }: PlaylistCardProps) {
 
   const handleDownloadAll = async (e: React.MouseEvent) => {
     e.stopPropagation();
-    if (allPlaylistPodcasts.length === 0) return;
+    if (allPlaylistPodcasts.length === 0 || downloadInFlightRef.current) return;
 
+    downloadInFlightRef.current = true;
     setDownloadState("downloading");
     toast({
       title: "Starting Download",
@@ -178,16 +207,16 @@ export default function PlaylistCard({ playlist }: PlaylistCardProps) {
           });
           
           // Update the cache in localStorage
-          const cached = localStorage.getItem("podcast_playlists_all_offline_cache");
-          if (cached) {
-            const parsed = JSON.parse(cached);
+          const cached = readJson<any[]>("podcast_playlists_all_offline_cache", []);
+          if (Array.isArray(cached)) {
+            const parsed = cached;
             const updated = parsed.map((p: any) => {
               if (String(p.id) === String(playlist.id)) {
                 return { ...p, cover: base64Cover, coverArt: base64Cover, cover_art: base64Cover };
               }
               return p;
             });
-            localStorage.setItem("podcast_playlists_all_offline_cache", JSON.stringify(updated));
+            writeJson("podcast_playlists_all_offline_cache", updated);
           }
         }
       } catch (err) {
@@ -195,28 +224,46 @@ export default function PlaylistCard({ playlist }: PlaylistCardProps) {
       }
     }
 
-    const downloadedPodcastIds = await getDownloadedPodcastIds();
-    let downloadedCount = 0;
+    downloadInFlightRef.current = true;
+    setFailedTitles([]);
+    try {
+      // Shared hook: progress reporting and a cancel button, which the
+      // previous inline loop had neither of.
+      const result = await startDownload(allPlaylistPodcasts);
+      if (!result) return;
 
-    for (const podcast of allPlaylistPodcasts) {
-      if (!downloadedPodcastIds.includes(podcast.id)) {
-        try {
-          const response = await fetch(podcast.audioUrl);
-          if (!response.ok) throw new Error(`Failed to fetch ${podcast.title}`);
-          const blob = await response.blob();
-          await saveAudio(podcast, blob);
-          downloadedCount++;
-        } catch (error) {
-          console.error(`Failed to download ${podcast.title}:`, error);
-        }
+      if (result.outOfSpace) {
+        setDownloadState(result.completed > 0 ? "downloaded" : "idle");
+        toast({
+          title: "ফোনের জায়গা শেষ",
+          description: `${result.completed}টি সংরক্ষিত হয়েছে। স্টোরেজ থেকে কিছু মুছে আবার চেষ্টা করুন।`,
+          action: (
+            <ToastAction altText="স্টোরেজ খুলুন" onClick={() => { window.location.href = "/downloads?tab=storage"; }}>
+              স্টোরেজ খুলুন
+            </ToastAction>
+          ),
+        });
+        return;
       }
-    }
 
-    setDownloadState("downloaded");
-    toast({
-      title: "Download Complete",
-      description: `${downloadedCount} new audios from "${playlist.name}" are now available offline.`,
-    });
+      if (result.cancelled) {
+        setDownloadState("idle");
+        toast({
+          title: "ডাউনলোড বাতিল হয়েছে",
+          description: `${result.completed}টি অডিও সংরক্ষিত হয়েছে।`,
+        });
+        return;
+      }
+
+      if (result.failed > 0) {
+        setDownloadState(result.completed + result.skipped > 0 ? "downloaded" : "idle");
+        return;
+      }
+
+      setDownloadState("downloaded");
+    } finally {
+      downloadInFlightRef.current = false;
+    }
   };
 
   const handleDeleteDownloads = async (e: React.MouseEvent) => {
@@ -296,14 +343,9 @@ export default function PlaylistCard({ playlist }: PlaylistCardProps) {
                     {downloadState === "downloaded" ? (
                       <DropdownMenuItem
                         onClick={handleDeleteDownloads}
-                        disabled={downloadState === "downloading"}
                         className="text-destructive"
                       >
-                        {downloadState === "downloading" ? (
-                          <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                        ) : (
-                          <Trash2 className="mr-2 h-4 w-4" />
-                        )}
+                        <Trash2 className="mr-2 h-4 w-4" />
                         <span>Delete Downloads</span>
                       </DropdownMenuItem>
                     ) : (
@@ -316,9 +358,7 @@ export default function PlaylistCard({ playlist }: PlaylistCardProps) {
                         ) : (
                           <Download className="mr-2 h-4 w-4" />
                         )}
-                        <span>
-                          {downloadState === "downloaded" ? "Downloaded" : "Download All"}
-                        </span>
+                        <span>Download All</span>
                       </DropdownMenuItem>
                     )}
                   </>
@@ -391,6 +431,17 @@ export default function PlaylistCard({ playlist }: PlaylistCardProps) {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <DownloadProgressDialog
+        progress={bulkProgress}
+        title={playlist.name}
+        onCancel={cancelDownload}
+        onClose={() => {
+          resetDownload();
+          setFailedTitles([]);
+        }}
+        failedTitles={failedTitles}
+      />
     </>
   );
 }

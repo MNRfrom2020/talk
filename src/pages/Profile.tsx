@@ -10,6 +10,7 @@ import { useForm } from "react-hook-form";
 import { z } from "zod";
 import { Link } from "react-router-dom";
 import { useNavigate } from "react-router-dom";
+import { readRaw, safeParse, writeRaw } from "@/lib/safe-storage";
 
 
 import AppSidebar from "@/components/layout/AppSidebar";
@@ -262,10 +263,17 @@ export default function ProfilePage() {
       const keysToExport = ["user_profile", "podcast_history", "podcast_playlists_guest", "listening_log", "app_theme"];
       
       keysToExport.forEach(key => {
-        const item = localStorage.getItem(key);
-        if(item) {
-           dataToExport[key] = key === "user_profile" || key === "app_theme" ? item : JSON.parse(item);
+        const item = readRaw(key);
+        if (!item) return;
+        // user_profile and app_theme are stored as plain text on purpose; the
+        // rest is JSON. A corrupt value is skipped rather than aborting the
+        // whole export, which used to leave the user with no file at all.
+        if (key === "user_profile" || key === "app_theme") {
+          dataToExport[key] = item;
+          return;
         }
+        const parsed = safeParse<unknown>(item, undefined as unknown);
+        if (parsed !== undefined) dataToExport[key] = parsed;
       });
 
       const jsonString = `data:text/json;charset=utf-8,${encodeURIComponent(
@@ -301,12 +309,34 @@ export default function ProfilePage() {
         if (typeof text !== "string") {
           throw new Error("File is not a valid text file.");
         }
-        const data = JSON.parse(text);
+        const data = safeParse<Record<string, unknown>>(text, null as unknown as Record<string, unknown>);
+        if (!data || typeof data !== "object" || Array.isArray(data)) {
+          throw new Error("The file is not a valid backup.");
+        }
 
-        Object.keys(data).forEach(key => {
-          const value = typeof data[key] === 'string' ? data[key] : JSON.stringify(data[key]);
-          localStorage.setItem(key, value);
+        // Only the keys this app owns are written. Importing an arbitrary file
+        // used to copy whatever keys it contained into localStorage, which is
+        // both a corruption risk and a way to overwrite unrelated state.
+        const IMPORTABLE_KEYS = [
+          "user_profile",
+          "podcast_history",
+          "podcast_playlists_guest",
+          "listening_log",
+          "app_theme",
+        ] as const;
+
+        let applied = 0;
+        IMPORTABLE_KEYS.forEach((key) => {
+          if (!(key in data)) return;
+          const entry = data[key];
+          if (entry === null || entry === undefined) return;
+          const value = typeof entry === "string" ? entry : JSON.stringify(entry);
+          if (writeRaw(key, value)) applied++;
         });
+
+        if (applied === 0) {
+          throw new Error("The file contained nothing this app can use.");
+        }
 
         toast({
           title: "Import Successful",
@@ -345,70 +375,6 @@ export default function ProfilePage() {
   );
 
 
-  const renderUserForm = () => (
-    <>
-      <FormField
-        control={form.control}
-        name="full_name"
-        render={({ field }) => (
-          <FormItem>
-            <FormLabel>Full Name</FormLabel>
-            <FormControl>
-              <Input placeholder="Your full name" {...field} />
-            </FormControl>
-            <FormMessage />
-          </FormItem>
-        )}
-      />
-       <FormField
-        control={form.control}
-        name="email"
-        render={({ field }) => (
-          <FormItem>
-            <FormLabel>Email</FormLabel>
-            <FormControl>
-              <Input type="email" placeholder="your@email.com" {...field} />
-            </FormControl>
-            <FormMessage />
-          </FormItem>
-        )}
-      />
-       <FormField
-        control={form.control}
-        name="image"
-        render={({ field }) => (
-          <FormItem>
-            <FormLabel>Avatar URL</FormLabel>
-            <FormControl>
-              <Input 
-                placeholder="https://example.com/avatar.png" 
-                {...field} 
-                value={field.value ?? ""}
-                onChange={(e) => {
-                  field.onChange(e);
-                  setAvatarPreview(e.target.value);
-                }}
-              />
-            </FormControl>
-            <FormMessage />
-          </FormItem>
-        )}
-      />
-      <FormField
-        control={form.control}
-        name="pass"
-        render={({ field }) => (
-          <FormItem>
-            <FormLabel>New Password</FormLabel>
-            <FormControl>
-              <Input type="password" placeholder="Leave blank to keep current" {...field} />
-            </FormControl>
-            <FormMessage />
-          </FormItem>
-        )}
-      />
-    </>
-  );
 
   if (userLoading || !user.isLoggedIn) {
     return (

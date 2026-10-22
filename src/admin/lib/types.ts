@@ -9,6 +9,11 @@ export type Podcast = {
   coverArt: string;
   coverArtHint: string;
   audioUrl: string;
+  /** Length in seconds, read once from the file metadata. Null until scanned. */
+  duration: number | null;
+  /** Alternate mirrors, tried in order when the primary link fails. */
+  audioSources?: string[] | null;
+  coverArtSources?: string[] | null;
   created_at: string;
 };
 

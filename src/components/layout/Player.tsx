@@ -37,7 +37,6 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
   DropdownMenuSeparator,
-  DropdownMenuLabel,
 } from "@/components/ui/dropdown-menu";
 import {
   Popover,
@@ -45,11 +44,30 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { QueueSheet } from "@/components/player/QueueSheet";
+import {
+  KeyboardShortcutsDialog,
+  ShortcutsButton,
+} from "@/components/player/KeyboardShortcuts";
+import { usePlayerShortcutBindings } from "@/hooks/use-player-shortcuts";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useToast } from "@/hooks/use-toast";
+import { fetchAudioBlob } from "@/lib/audio-download";
 import { saveAudio, getDownloadedPodcastIds, deleteAudio } from "@/lib/idb";
+import { subscribeToDownloads } from "@/lib/download-events";
 import type { Podcast } from "@/lib/types";
 import { Input } from "@/components/ui/input";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
+import PodcastCover from "@/components/podcasts/PodcastCover";
 import {
   Dialog,
   DialogContent,
@@ -59,17 +77,61 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
-import { Separator } from "@/components/ui/separator";
 
+/**
+ * Playback position and length. Episodes here run past two hours, so an hour
+ * has to appear rather than rolling up into "130:27" — that reads as a bug even
+ * though the number is technically minutes.
+ */
 function formatTime(seconds: number) {
-  if (isNaN(seconds)) return "0:00";
-  const minutes = Math.floor(seconds / 60);
-  const secs = Math.floor(seconds % 60);
-  return `${minutes}:${secs < 10 ? "0" : ""}${secs}`;
+  if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
+  const total = Math.floor(seconds);
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  const pad = (value: number) => (value < 10 ? `0${value}` : String(value));
+  // Below an hour the familiar m:ss is shorter and easier to scan, so the
+  // hour only appears once it is actually needed.
+  return hours > 0
+    ? `${hours}:${pad(minutes)}:${pad(secs)}`
+    : `${minutes}:${pad(secs)}`;
+}
+
+/**
+ * The scrubber shows elapsed time by default and swaps to the time remaining
+ * while the listener is pointing at it or has tapped it.
+ *
+ * Tap support is not optional: a touch device has no hover, so without a click
+ * the remaining time would be unreachable there. The tap is a toggle rather
+ * than a hold, because on touch there is no mouse-leave to end it — the second
+ * tap, or a tap elsewhere, puts it back.
+ *
+ * Kept in one hook because the expanded mobile, expanded desktop and mini
+ * player are separate components showing the same pair of numbers; each holds
+ * its own state so the readout does not change in all three at once.
+ */
+function useScrubberSwap() {
+  const [showsRemaining, setShowsRemaining] = React.useState(false);
+
+  return [
+    showsRemaining,
+    {
+      onMouseEnter: () => setShowsRemaining(true),
+      onMouseLeave: () => setShowsRemaining(false),
+      onFocus: () => setShowsRemaining(true),
+      onBlur: () => setShowsRemaining(false),
+      onClick: (event: React.MouseEvent) => {
+        // Without this the tap would also seek the audio, because the slider
+        // treats a click anywhere on its track as a jump to that point.
+        event.preventDefault();
+        event.stopPropagation();
+        setShowsRemaining((prev) => !prev);
+      },
+    },
+  ] as const;
 }
 
 const playbackRates = [1, 1.25, 1.5, 1.75, 2];
-const sleepTimerOptions = [15, 30, 45, 60];
 
 const ArtistLinks = ({ artists, onLinkClick }: { artists: string[], onLinkClick: () => void }) => {
   return (
@@ -112,7 +174,7 @@ const SleepTimerDropdown = ({ isMobile = false }: { isMobile?: boolean }) => {
   }, [sleepTimer]);
 
   const handleCustomTimeSubmit = () => {
-    const minutes = parseInt(customMinutes);
+    const minutes = Number.parseInt(customMinutes);
     if (!isNaN(minutes) && minutes > 0) {
       setSleepTimer(minutes);
       setCustomMinutes("");
@@ -267,6 +329,8 @@ const PlayerControls = ({ isExpanded = false }: { isExpanded?: boolean }) => {
         className={cn(
           isExpanded ? "h-12 w-12" : "h-8 w-8 sm:h-10 sm:w-10",
         )}
+      
+        aria-label="Previous episode"
       >
         <SkipBack
           className={cn(
@@ -281,6 +345,8 @@ const PlayerControls = ({ isExpanded = false }: { isExpanded?: boolean }) => {
         className={cn(
           isExpanded ? "h-12 w-12" : "h-8 w-8 sm:h-10 sm:w-10",
         )}
+      
+        aria-label="Back 10 seconds"
       >
         <RotateCcw
           className={cn(
@@ -296,6 +362,8 @@ const PlayerControls = ({ isExpanded = false }: { isExpanded?: boolean }) => {
           isExpanded ? "h-16 w-16" : "h-10 w-10 sm:h-12 sm:w-12",
         )}
         onClick={handleButtonClick(togglePlay)}
+      
+        aria-label={isPlaying ? "Pause" : "Play"}
       >
         {isPlaying ? (
           <Pause
@@ -320,6 +388,8 @@ const PlayerControls = ({ isExpanded = false }: { isExpanded?: boolean }) => {
         className={cn(
           isExpanded ? "h-12 w-12" : "h-8 w-8 sm:h-10 sm:w-10",
         )}
+      
+        aria-label="Forward 10 seconds"
       >
         <RotateCw
           className={cn(
@@ -334,6 +404,8 @@ const PlayerControls = ({ isExpanded = false }: { isExpanded?: boolean }) => {
         className={cn(
           isExpanded ? "h-12 w-12" : "h-8 w-8 sm:h-10 sm:w-10",
         )}
+      
+        aria-label="Next episode"
       >
         <SkipForward
           className={cn(
@@ -345,38 +417,45 @@ const PlayerControls = ({ isExpanded = false }: { isExpanded?: boolean }) => {
   );
 }
 
-const DownloadButton = ({ podcast }: { podcast: Podcast }) => {
+const DownloadButton = ({ podcast, trigger = 0 }: { podcast: Podcast; trigger?: number }) => {
   const { toast } = useToast();
   const [downloadState, setDownloadState] = useState<"idle" | "downloading" | "downloaded">("idle");
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  // Radix focuses the cancel button by default, which meant Enter answered
+  // "no". Focus is moved to the confirm button so Enter deletes and Escape
+  // still cancels, matching what the buttons say.
+  const confirmRef = React.useRef<HTMLButtonElement>(null);
+  // The 3s poll used to overwrite "downloading" with "idle", which re-enabled
+  // the button and hid the delete action while a file was in flight.
+  const inFlightRef = React.useRef(false);
 
   useEffect(() => {
     async function checkStatus() {
       const downloadedIds = await getDownloadedPodcastIds();
+      if (inFlightRef.current) return;
       if (downloadedIds.includes(podcast.id)) {
         setDownloadState("downloaded");
       } else {
         setDownloadState("idle");
       }
     }
-    checkStatus();
-    // Poll for changes in case download happens elsewhere
-    const interval = setInterval(checkStatus, 3000);
-    return () => clearInterval(interval);
+    // A download from anywhere in the app, or from another tab, now arrives
+    // as an event. This used to re-read the whole IndexedDB store every three
+    // seconds just in case.
+    return subscribeToDownloads(() => {}, checkStatus);
   }, [podcast.id]);
 
-  const handleDownload = async (e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (downloadState !== "idle") return;
+  const handleDownload = async () => {
+    if (downloadState !== "idle" || inFlightRef.current) return;
 
+    inFlightRef.current = true;
     setDownloadState("downloading");
     toast({
       title: "Download Started",
       description: `Downloading "${podcast.title}"...`,
     });
     try {
-      const response = await fetch(podcast.audioUrl);
-      if (!response.ok) throw new Error("Network response was not ok");
-      const blob = await response.blob();
+      const blob = await fetchAudioBlob(podcast);
       await saveAudio(podcast, blob);
       setDownloadState("downloaded");
       toast({
@@ -388,14 +467,22 @@ const DownloadButton = ({ podcast }: { podcast: Podcast }) => {
       toast({
         variant: "destructive",
         title: "Download Failed",
-        description: `Could not download "${podcast.title}".`,
+        // fetchAudioBlob already explains what blocked it (missing file, a host
+        // that refuses cross-origin reads). Showing "could not download" threw
+        // that away and looked like a bug in the site.
+        description: error instanceof Error && /quota|storage/i.test(error.message)
+          ? `Not enough space on this device to save "${podcast.title}".`
+          : error instanceof Error && error.message
+            ? error.message
+            : `Could not download "${podcast.title}".`,
       });
+    } finally {
+      inFlightRef.current = false;
     }
   };
 
-  const handleDelete = async (e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (downloadState !== "downloaded") return;
+  const confirmDelete = async () => {
+    if (downloadState !== "downloaded" || inFlightRef.current) return;
 
     try {
       await deleteAudio(podcast.id);
@@ -413,18 +500,57 @@ const DownloadButton = ({ podcast }: { podcast: Podcast }) => {
     }
   };
 
+  // Raised by the button or by the D shortcut. Both go through the same
+  // confirmation: deleting a downloaded episode is not undoable.
+  const requestAction = () => {
+    if (downloadState === "downloaded") setDeleteOpen(true);
+    else void handleDownload();
+  };
+
+  // The keyboard shortcut bumps this counter; a change asks for the same action
+  // a click would. 0 is the initial value and does nothing.
+  useEffect(() => {
+    if (trigger > 0) requestAction();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [trigger]);
+
   return (
-    <Button
-      variant="outline"
-      size="icon"
-      onClick={downloadState === 'downloaded' ? handleDelete : handleDownload}
-      disabled={downloadState === 'downloading'}
-      className="h-10 w-10"
-    >
-      {downloadState === 'downloading' && <Loader2 className="h-5 w-5 animate-spin" />}
-      {downloadState === 'idle' && <Download className="h-5 w-5" />}
-      {downloadState === 'downloaded' && <Trash2 className="h-5 w-5 text-destructive" />}
-    </Button>
+    <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
+      <AlertDialogTrigger asChild>
+        <Button
+          variant="outline"
+          size="icon"
+          onClick={requestAction}
+          disabled={downloadState === 'downloading'}
+          aria-label={downloadState === 'downloaded' ? 'ডাউনলোড মুছুন' : 'ডাউনলোড করুন'}
+          className="h-10 w-10"
+        >
+          {downloadState === 'downloading' && <Loader2 className="h-5 w-5 animate-spin" />}
+          {downloadState === 'idle' && <Download className="h-5 w-5" />}
+          {downloadState === 'downloaded' && <Trash2 className="h-5 w-5 text-destructive" />}
+        </Button>
+      </AlertDialogTrigger>
+      <AlertDialogContent
+        onClick={(event) => event.stopPropagation()}
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          confirmRef.current?.focus();
+        }}
+      >
+        <AlertDialogHeader>
+          <AlertDialogTitle>ডাউনলোড মুছবেন?</AlertDialogTitle>
+          <AlertDialogDescription>
+            "{podcast.title}" এই ডিভাইস থেকে মুছে যাবে। পরে আবার ডাউনলোড করতে হবে।
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>না</AlertDialogCancel>
+          <AlertDialogAction ref={confirmRef} onClick={confirmDelete}>
+            হ্যাঁ, মুছুন
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   );
 };
 
@@ -435,12 +561,12 @@ const ExpandedPlayerMobile = () => {
     progress,
     duration,
     handleProgressChange,
-    playbackRate,
-    setPlaybackRate,
+    playbackRate,    setPlaybackRate,
     toggleRepeatMode,
     repeatMode,
     volume,
     setVolume,
+    toggleMute,
     setIsExpanded,
   } = usePlayer();
 
@@ -451,10 +577,24 @@ const ExpandedPlayerMobile = () => {
 
   const VolumeControl = (
     <div className="flex w-full items-center gap-2">
-      <Button variant="ghost" size="icon" className="h-10 w-8" onClick={() => setVolume(volume > 0 ? 0 : 0.5)}>
+      <Button
+        variant="ghost"
+        size="icon"
+        className="h-10 w-8"
+        aria-label={volume > 0 ? "Mute" : "Unmute"}
+        aria-pressed={volume === 0}
+        onClick={toggleMute}
+      >
         {volume > 0 ? <Volume2 className="h-5 w-5" /> : <VolumeX className="h-5 w-5" />}
       </Button>
-      <Slider value={[volume]} max={1} step={0.01} onValueChange={(v) => setVolume(v[0])} className="w-full flex-1" />
+      <Slider
+        value={[volume]}
+        max={1}
+        step={0.01}
+        onValueChange={(v) => setVolume(v[0])}
+        aria-label="Volume"
+        className="w-full flex-1"
+      />
     </div>
   );
 
@@ -464,31 +604,64 @@ const ExpandedPlayerMobile = () => {
     ? currentTrack.artist
     : [currentTrack.artist || "Unknown Artist"];
 
+  // While nothing has loaded, `duration` is 0, so the scrubber falls back to
+  // the stored length instead of showing 0:00 — see `shownDuration` below.
+  const shownDuration = duration > 0 ? duration : currentTrack.duration ?? 0;
+  // Clamped: a stale progress value from before a file was replaced could
+  // otherwise produce a negative remainder.
+  const remaining = Math.max(0, Math.floor(shownDuration - progress));
+  const [showsRemaining, scrubberSwap] = useScrubberSwap();
+
 
   return (
-    <div className="flex flex-1 flex-col justify-center gap-8 px-8">
-      <motion.div layoutId="player-image" className="relative mx-auto aspect-square w-full max-w-sm">
-        <img
-          src={currentTrack.coverArt}
+    // Scrolls instead of clipping on short screens (e.g. 643–780px heights):
+    // min-h-full + justify-center keeps the content centered when it fits,
+    // and lets the top stay reachable when it overflows. A plain
+    // justify-center on a scrolling flex container would pin the top
+    // out of reach.
+    <div className="h-full overflow-y-auto px-8">
+      <div className="mx-auto flex min-h-full w-full max-w-sm flex-col justify-center gap-[clamp(1rem,2.5dvh,2rem)]">
+      <motion.div layoutId="player-image" className="relative mx-auto aspect-square w-[min(100%,calc(100dvh-360px))] max-w-sm">
+        <PodcastCover
+          podcast={currentTrack}
           alt={currentTrack.title}
           className="w-full h-full object-cover rounded-md object-cover"
         />
       </motion.div>
       <div className="w-full overflow-hidden text-center">
-        <h3 className="text-lg font-bold line-clamp-3">{currentTrack.title}</h3>
+        <h3 className="text-lg font-bold line-clamp-2">{currentTrack.title}</h3>
         <ArtistLinks artists={artists} onLinkClick={() => setIsExpanded(false)} />
       </div>
 
       <div className="mx-auto flex w-full max-w-sm flex-col items-center justify-center gap-4">
         <div className="flex w-full items-center gap-4">
-          <span className="w-10 text-right text-xs text-muted-foreground">{formatTime(progress)}</span>
-          <Slider value={[progress]} max={duration} step={1} onValueChange={handleProgressChange} className="w-full" />
-          <span className="w-10 text-xs text-muted-foreground">{formatTime(duration)}</span>
+          {/* Elapsed time is the default face of this control; hover, focus or
+              a tap swaps in the time remaining, which is the other thing a
+              listener checks mid-episode. */}
+          <button
+            type="button"
+            {...scrubberSwap}
+            className="w-14 shrink-0 text-right text-xs tabular-nums text-muted-foreground"
+            aria-label={`${formatTime(remaining)} remaining, ${formatTime(progress)} elapsed`}
+          >
+            {showsRemaining ? `-${formatTime(remaining)}` : formatTime(progress)}
+          </button>
+          <Slider
+              value={[progress]}
+              max={shownDuration}
+              step={1}
+              onValueChange={handleProgressChange}
+              aria-label="Playback position"
+              className="w-full"
+            />
+          <span className="w-14 shrink-0 text-xs tabular-nums text-muted-foreground">
+            {formatTime(shownDuration)}
+          </span>
         </div>
         <PlayerControls isExpanded={true} />
       </div>
       
-      <div className="mx-auto w-full max-w-sm space-y-4">
+      <div className="mx-auto w-full max-w-sm space-y-3">
         <div className="flex w-full items-center justify-center gap-2">
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -536,6 +709,7 @@ const ExpandedPlayerMobile = () => {
           {VolumeControl}
         </div>
       </div>
+      </div>
     </div>
   );
 };
@@ -552,10 +726,41 @@ const ExpandedPlayerDesktop = () => {
     repeatMode,
     volume,
     setVolume,
+    toggleMute,
     toggleShuffle,
     isShuffled,
     setIsExpanded,
+    playbackError,
+    isBuffering,
   } = usePlayer();
+  const [showsRemaining, scrubberSwap] = useScrubberSwap();
+  const remaining = Math.max(0, Math.floor((duration > 0 ? duration : currentTrack?.duration ?? 0) - progress));
+
+  const [queueOpen, setQueueOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  // Bumped by the D shortcut so the download button performs the same action a
+  // click would, including the delete confirmation.
+  const [downloadRequest, setDownloadRequest] = useState(0);
+  const { toast } = useToast();
+
+  // "Next"/"previous" are no-ops at the ends of a playlist, which looks like a
+  // dead key. Saying so is better than silence.
+  const notify = React.useCallback(
+    (message: string) => {
+      if (message === "__toggleQueue__") {
+        setQueueOpen((open) => !open);
+        return;
+      }
+      toast({ title: message });
+    },
+    [toast],
+  );
+
+  usePlayerShortcutBindings({
+    enabled: true,
+    onDownload: () => setDownloadRequest((count) => count + 1),
+    onNotify: notify,
+  });
 
   const RepeatButtonIcon = useMemo(() => {
     if (repeatMode === 'one') return Repeat1;
@@ -564,10 +769,24 @@ const ExpandedPlayerDesktop = () => {
 
   const VolumeControl = (
     <div className="flex w-full items-center gap-2">
-      <Button variant="ghost" size="icon" className="h-10 w-8" onClick={() => setVolume(volume > 0 ? 0 : 0.5)}>
+      <Button
+        variant="ghost"
+        size="icon"
+        className="h-10 w-8"
+        aria-label={volume > 0 ? "Mute" : "Unmute"}
+        aria-pressed={volume === 0}
+        onClick={toggleMute}
+      >
         {volume > 0 ? <Volume2 className="h-5 w-5" /> : <VolumeX className="h-5 w-5" />}
       </Button>
-      <Slider value={[volume]} max={1} step={0.01} onValueChange={(v) => setVolume(v[0])} className="w-full flex-1" />
+      <Slider
+        value={[volume]}
+        max={1}
+        step={0.01}
+        onValueChange={(v) => setVolume(v[0])}
+        aria-label="Volume"
+        className="w-full flex-1"
+      />
     </div>
   );
 
@@ -579,16 +798,30 @@ const ExpandedPlayerDesktop = () => {
 
 
   return (
-    <div className="flex h-full w-full items-center justify-center gap-16 p-8">
+    // Same short-screen guard as mobile: scrolls instead of clipping the
+    // volume row. `safe center` keeps it centered when it fits; plain
+    // items-center would trap the top out of reach on overflow.
+    <div className="flex h-full w-full justify-center gap-16 overflow-y-auto p-8 [align-items:safe_center]">
        <motion.div layoutId="player-image" className="relative aspect-square w-full max-w-sm">
-        <img
-          src={currentTrack.coverArt}
+        <PodcastCover
+          podcast={currentTrack}
           alt={currentTrack.title}
           className="w-full h-full object-cover rounded-md object-cover"
         />
       </motion.div>
 
       <div className="flex w-full max-w-sm flex-col items-center gap-6">
+        {playbackError && (
+          <p
+            role="alert"
+            className="w-full rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-center text-xs text-destructive"
+          >
+            {playbackError}
+          </p>
+        )}
+        {isBuffering && !playbackError && (
+          <p className="text-xs text-muted-foreground">বাফারিং হচ্ছে…</p>
+        )}
         <div className="w-full overflow-hidden text-center">
           <h3 className="text-2xl font-bold line-clamp-none">{currentTrack.title}</h3>
           <ArtistLinks artists={artists} onLinkClick={() => setIsExpanded(false)} />
@@ -596,9 +829,25 @@ const ExpandedPlayerDesktop = () => {
         
         <div className="flex w-full flex-col items-center justify-center gap-2">
            <div className="flex w-full items-center gap-4">
-            <span className="w-10 text-right text-xs text-muted-foreground">{formatTime(progress)}</span>
-            <Slider value={[progress]} max={duration} step={1} onValueChange={handleProgressChange} className="w-full" />
-            <span className="w-10 text-xs text-muted-foreground">{formatTime(duration)}</span>
+            <button
+              type="button"
+              {...scrubberSwap}
+              className="w-14 shrink-0 text-right text-xs tabular-nums text-muted-foreground"
+              aria-label={`${formatTime(remaining)} remaining, ${formatTime(progress)} elapsed`}
+            >
+              {showsRemaining ? `-${formatTime(remaining)}` : formatTime(progress)}
+            </button>
+            <Slider
+              value={[progress]}
+              max={duration > 0 ? duration : currentTrack.duration ?? 0}
+              step={1}
+              onValueChange={handleProgressChange}
+              aria-label="Playback position"
+              className="w-full"
+            />
+            <span className="w-14 shrink-0 text-xs tabular-nums text-muted-foreground">
+              {formatTime(duration > 0 ? duration : currentTrack.duration ?? 0)}
+            </span>
           </div>
           <PlayerControls isExpanded={true} />
         </div>
@@ -637,14 +886,16 @@ const ExpandedPlayerDesktop = () => {
             >
               <Shuffle className="h-5 w-5" />
             </Button>
-            <DownloadButton podcast={currentTrack} />
-            <QueueSheet>
+            <DownloadButton podcast={currentTrack} trigger={downloadRequest} />
+            <QueueSheet open={queueOpen} onOpenChange={setQueueOpen}>
                <Button variant="outline" className="h-10 w-auto px-4">
                 <ListMusic className="mr-2 h-5 w-5" />
                 Playlist
               </Button>
             </QueueSheet>
+            <ShortcutsButton onClick={() => setShortcutsOpen(true)} />
         </div>
+        <KeyboardShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
         {VolumeControl}
       </div>
     </div>
@@ -669,7 +920,8 @@ export default function Player() {
     setIsExpanded,
   } = usePlayer();
   const isMobile = useIsMobile();
-
+  const [showsRemaining, scrubberSwap] = useScrubberSwap();
+  const miniRemaining = Math.max(0, Math.floor(duration - progress));
 
   const handleVolumeChange = (value: number[]) => {
     setVolume(value[0]);
@@ -728,9 +980,31 @@ export default function Player() {
           "fixed left-0 right-0 z-50 border-t border-border/50 bg-card/80 backdrop-blur-sm",
           "md:scale-90 md:origin-bottom",
           isExpanded
-            ? "bottom-0 top-0 h-screen"
-            : "bottom-16 h-24 md:bottom-0",
+            // dvh rather than h-screen: on mobile the browser bar changes the
+            // usable height, and 100vh ran under the home indicator.
+            ? "bottom-0 top-0 h-[100dvh]"
+            : "h-24 bottom-[var(--bottom-nav-height)] md:bottom-0",
         )}
+        style={
+          isExpanded
+            ? {
+                paddingTop: "var(--safe-area-top)",
+                paddingBottom: "var(--safe-area-bottom)",
+                paddingLeft: "var(--safe-area-left)",
+                paddingRight: "var(--safe-area-right)",
+              }
+            : {
+                // Sits directly on the navigation bar rather than at a fixed
+                // 64px, because that bar also clears the iPhone home
+                // indicator. A hard-coded offset left the player overlapping
+                // the home bar on notched phones.
+                //
+                // The bottom offset lives in the className above (mobile-only,
+                // md:bottom-0 on desktop where the nav is hidden), not here:
+                // an inline bottom would beat md:bottom-0 on every screen.
+                paddingBottom: "var(--safe-area-bottom)",
+              }
+        }
         onClick={(e) => {
           if (!isExpanded) {
             e.stopPropagation();
@@ -770,8 +1044,8 @@ export default function Player() {
                       layoutId="player-image"
                       className="group relative h-12 w-12 shrink-0 sm:h-16 sm:w-16"
                     >
-                      <img
-                        src={currentTrack.coverArt}
+                      <PodcastCover
+                        podcast={currentTrack}
                         alt={currentTrack.title}
                         className="w-full h-full object-cover rounded-md object-cover"
                       />
@@ -807,9 +1081,14 @@ export default function Player() {
 
                 <div className="flex w-2/3 max-w-md flex-col items-center justify-center gap-2 sm:w-1/2">
                    <div className="flex w-full items-center gap-2">
-                    <span className="w-10 text-right text-xs text-muted-foreground">
-                      {formatTime(progress)}
-                    </span>
+                    <button
+                      type="button"
+                      {...scrubberSwap}
+                      className="w-14 shrink-0 text-right text-xs tabular-nums text-muted-foreground"
+                      aria-label={`${formatTime(miniRemaining)} remaining, ${formatTime(progress)} elapsed`}
+                    >
+                      {showsRemaining ? `-${formatTime(miniRemaining)}` : formatTime(progress)}
+                    </button>
                     <Slider
                       value={[progress]}
                       max={duration}
@@ -818,7 +1097,7 @@ export default function Player() {
                       className="w-full"
                       onClick={(e) => e.stopPropagation()}
                     />
-                    <span className="w-10 text-xs text-muted-foreground">
+                    <span className="w-14 shrink-0 text-xs tabular-nums text-muted-foreground">
                       {formatTime(duration)}
                     </span>
                   </div>

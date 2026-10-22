@@ -1,4 +1,5 @@
-import React, {
+import type React from "react";
+import {
   createContext,
   useContext,
   useState,
@@ -31,7 +32,6 @@ export interface User extends Partial<DbUser> {
 interface UserContextType {
   user: User;
   loading: boolean;
-  loginUser: (identifier: string, pass: string) => Promise<void>;
   loginWithMnrId: (mnrUser: MnrUser) => Promise<void>;
   loginAsGuest: (name: string, avatar?: string | null) => void;
   updateUser: (data: { name?: string; avatar?: string | null }) => Promise<void>;
@@ -83,6 +83,25 @@ export const UserProvider = ({ children }: { children: React.ReactNode }) => {
     } catch (error) {
       console.error("Failed to clear storage", error);
     }
+  }, []);
+
+  // Profiles saved before the MNR ID response parsing fix were stored with an
+  // empty name, because the name lives under `data.user.name` in the token
+  // response. Rebuild it from whatever identity the profile still carries.
+  const recoverMissingMnrName = useCallback((userData: User): User | null => {
+    if (userData.name && userData.name !== "User") return null;
+    if (userData.isGuest) return null;
+
+    const emailName = userData.email?.split("@")[0]?.trim();
+    const recovered =
+      userData.username?.trim() ||
+      userData.email?.trim() ||
+      emailName ||
+      (userData.uid ? `User ${userData.uid.slice(0, 6)}` : "");
+
+    if (!recovered) return null;
+
+    return { ...userData, name: recovered, username: userData.username || recovered };
   }, []);
 
   // 🔒 Check if user's subscription/role has expired
@@ -152,33 +171,47 @@ export const UserProvider = ({ children }: { children: React.ReactNode }) => {
                   console.warn('Could not fetch fresh favorites, using cached value:', err);
                 }
               }
+
+              // A profile saved before the MNR response parsing fix has no
+              // name. Recover it from the stored identity instead of
+              // rendering the "User" fallback forever.
+              const recovered = recoverMissingMnrName(storedUser);
+              if (recovered) {
+                saveUserToStorage(recovered);
+                setLoading(false);
+                return;
+              }
+
               setUser(storedUser);
               setLoading(false);
               return;
             }
-
+            // Legacy custom-DB profiles. The old PHP endpoint is gone and the
+            // shim merely echoes its arguments back, so `data.full_name` was
+            // always undefined — which then got written to localStorage and
+            // permanently blanked the name. Keep the stored values unless a
+            // real profile actually comes back.
             try {
                 const data = await apiClient.get("user_auth.php", { action: "profile", uid: storedUser.uid });
 
-                if (data) {
-                  const updatedUser: User = {
-                    ...storedUser,
-                    ...data,
-                    name: data.full_name,
-                    avatar: data.image,
-                    isLoggedIn: true,
-                    isGuest: false,
-                    playlists_ids: data.playlists_ids || [],
-                    expired_at: data.expired_at || storedUser.expired_at,
-                  };
+                const remoteName = data?.full_name ?? data?.name;
+                const remoteAvatar = data?.image ?? data?.avatar;
+                const hasRemoteProfile = Boolean(remoteName);
 
-                  updatedUser.isExpired = checkAndHandleExpiry(updatedUser);
-                  saveUserToStorage(updatedUser);
-                  setLoading(false);
-                } else {
-                  setUser(storedUser);
-                  setLoading(false);
-                }
+                const updatedUser: User = {
+                  ...storedUser,
+                  ...(hasRemoteProfile ? data : {}),
+                  name: hasRemoteProfile ? remoteName : storedUser.name,
+                  avatar: remoteAvatar ?? storedUser.avatar,
+                  isLoggedIn: true,
+                  isGuest: false,
+                  playlists_ids: data?.playlists_ids ?? storedUser.playlists_ids ?? [],
+                  expired_at: data?.expired_at ?? storedUser.expired_at,
+                };
+
+                updatedUser.isExpired = checkAndHandleExpiry(updatedUser);
+                saveUserToStorage(updatedUser);
+                setLoading(false);
             } catch (err) {
                 setUser(storedUser);
                 setLoading(false);
@@ -199,7 +232,7 @@ export const UserProvider = ({ children }: { children: React.ReactNode }) => {
     };
 
     revalidateUser();
-  }, [saveUserToStorage, logout]);
+  }, [saveUserToStorage, logout, recoverMissingMnrName, hasAllowedSyncRole, checkAndHandleExpiry]);
 
   const loginAsGuest = useCallback(
     (name: string, avatar?: string | null) => {
@@ -216,9 +249,9 @@ export const UserProvider = ({ children }: { children: React.ReactNode }) => {
     [saveUserToStorage, user.avatar],
   );
 
-  const loginUser = async (identifier: string, pass: string) => {
-      // Legacy custom DB login
-  };
+  // The legacy custom-DB login is gone (it accepted a username/password and
+  // reported success without ever signing anyone in). MNR ID is the only
+  // sign-in path now.
 
   const loginWithMnrId = async (mnrUser: MnrUser) => {
     try {
@@ -276,13 +309,7 @@ export const UserProvider = ({ children }: { children: React.ReactNode }) => {
   };
 
   const toggleFavoritePlaylist = async (playlistId: string) => {
-    // Allow all cloud-syncing roles: super user, subscriber, contributor
-    const allowedRoles = ['super user', 'subscriber', 'contributor'];
-    const userRoles = Array.isArray(user.role) ? user.role : [user.role || ''];
-    const canSync = userRoles.some(r => allowedRoles.includes(r.toLowerCase().trim()));
-    if (user.isGuest || !user.uid || !canSync) return;
-
-    // ── Optimistic UI update ──
+    // All users: local only, no cloud sync
     const currentFavorites = user.playlists_ids || [];
     const isFavorite = currentFavorites.includes(playlistId);
     const newFavorites = isFavorite
@@ -290,18 +317,6 @@ export const UserProvider = ({ children }: { children: React.ReactNode }) => {
       : [...currentFavorites, playlistId];
 
     setUser(prevUser => ({ ...prevUser, playlists_ids: newFavorites }));
-
-    // ── Send the full updated array to the already-deployed save_user endpoint ──
-    try {
-      await apiClient.post('actions.php?action=save_user', {
-        uid: user.uid,
-        playlists_ids: newFavorites,
-      });
-    } catch (err) {
-      // Revert optimistic update on failure
-      console.error('Failed to sync favorite playlist to cloud:', err);
-      setUser(prevUser => ({ ...prevUser, playlists_ids: currentFavorites }));
-    }
   };
 
 
@@ -312,7 +327,6 @@ export const UserProvider = ({ children }: { children: React.ReactNode }) => {
       name: user.isGuest ? (user.guest_name || "Guest") : (user.name || "User"),
     },
     loading,
-    loginUser,
     loginWithMnrId,
     loginAsGuest,
     updateUser,

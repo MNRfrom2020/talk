@@ -39,7 +39,20 @@ const ArtistLinks = ({ artists, onLinkClick }: { artists: string[]; onLinkClick:
 };
 
 
-export function QueueSheet({ children }: { children: React.ReactNode }) {
+/**
+ * The queue is now controllable so the P shortcut can open and close it. An
+ * uncontrolled sheet cannot be opened from the keyboard, only its own trigger
+ * button could.
+ */
+export function QueueSheet({
+  children,
+  open,
+  onOpenChange,
+}: {
+  children: React.ReactNode;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+}) {
   const {
     currentTrack,
     queue,
@@ -52,7 +65,7 @@ export function QueueSheet({ children }: { children: React.ReactNode }) {
   } = usePlayer();
 
   return (
-    <Sheet>
+    <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetTrigger asChild onClick={(e) => e.stopPropagation()}>{children}</SheetTrigger>
       <SheetContent
         side="bottom"
@@ -87,13 +100,13 @@ export function QueueSheet({ children }: { children: React.ReactNode }) {
                       "border border-primary bg-primary/10",
                     )}
                   >
-                    <img
-                      src={currentTrack.coverArt}
-                      alt={currentTrack.title}
-                      width={48}
-                      height={48}
-                      className="h-12 w-12 rounded-md"
-                    />
+                    <PodcastCover
+              alt={currentTrack.title}
+              podcast={currentTrack}
+              className="h-12 w-12 rounded-md"
+              width={48}
+              height={48}
+            />
                     <div className="flex-1 overflow-hidden">
                       <p className="truncate font-semibold text-primary">
                         {currentTrack.title}
@@ -139,13 +152,13 @@ export function QueueSheet({ children }: { children: React.ReactNode }) {
                         className="flex flex-1 items-center gap-4 overflow-hidden text-left"
                         onClick={() => playTrackFromQueue(track.id)}
                       >
-                        <img
-                          src={track.coverArt}
-                          alt={track.title}
-                          width={48}
-                          height={48}
-                          className="h-12 w-12 rounded-md"
-                        />
+                        <PodcastCover
+              alt={track.title}
+              podcast={track}
+              className="h-12 w-12 rounded-md"
+              width={48}
+              height={48}
+            />
                         <div className="flex-1 overflow-hidden">
                           <p className="truncate font-semibold">{track.title}</p>
                            <ArtistLinks artists={Array.isArray(track.artist) ? track.artist : [track.artist || 'Unknown Artist']} onLinkClick={() => setIsExpanded(false)} />
@@ -174,3 +187,4 @@ export function QueueSheet({ children }: { children: React.ReactNode }) {
     </Sheet>
   );
 }
+import PodcastCover from "@/components/podcasts/PodcastCover";

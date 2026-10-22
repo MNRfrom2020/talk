@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { usePlaylist } from "@/context/PlaylistContext";
 import { getDownloadedPodcastIds } from "@/lib/idb";
+import { subscribeToDownloads } from "@/lib/download-events";
 import type { Playlist } from "@/lib/types";
 import PlaylistCard from "./PlaylistCard";
 
@@ -33,10 +34,12 @@ export default function DownloadedPlaylistSection() {
       setDownloadedPlaylists(fullyDownloadedPlaylists);
     }
 
-    const interval = setInterval(fetchAndCheckDownloads, 3000);
+    // Downloads announce themselves; no polling needed.
     fetchAndCheckDownloads();
 
-    return () => clearInterval(interval);
+    // Runs once on mount and again whenever an audio file is added or
+    // removed anywhere in the app, including another tab.
+    return subscribeToDownloads(() => {}, fetchAndCheckDownloads);
 
   }, [playlists]);
 

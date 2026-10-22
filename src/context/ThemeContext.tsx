@@ -1,6 +1,7 @@
 
 
-import React, { createContext, useContext, useEffect, useState, useMemo } from "react";
+import type React from "react";
+import { createContext, useContext, useEffect, useState, useMemo } from "react";
 import { themes } from "@/lib/themes";
 
 const THEME_STORAGE_KEY = "app_theme";

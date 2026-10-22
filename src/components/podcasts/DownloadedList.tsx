@@ -2,36 +2,35 @@
 
 import { useEffect, useState } from "react";
 import { getDownloadedPodcasts, getDownloadedPodcastIds } from "@/lib/idb";
+import { apiClient } from "@/lib/api-client";
 import type { Podcast } from "@/lib/types";
 import CategorySection from "./CategorySection";
+import { readJson, writeJson } from "@/lib/safe-storage";
+import { subscribeToDownloads } from "@/lib/download-events";
 
 export default function DownloadedList() {
   const [individualDownloads, setIndividualDownloads] = useState<Podcast[]>([]);
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
+    let active = true;
     async function filterDownloads() {
       try {
         const downloadedPodcasts = await getDownloadedPodcasts();
         const downloadedPodcastIdsArray = await getDownloadedPodcastIds();
-        const downloadedPodcastIds = new Set(downloadedPodcastIdsArray); // Array to Set
+        const downloadedPodcastIds = new Set(downloadedPodcastIdsArray);
 
-        // Get all playlists to check which podcasts belong to downloaded playlists
-        let playlists: any[] = [];
-        try {
-          const playlistsResponse = await fetch("/api/playlists.php?action=list");
-          if (playlistsResponse.ok) {
-            playlists = await playlistsResponse.json();
-          }
-        } catch (fetchError) {
-          console.warn("Offline: loading playlists from cache in DownloadedList", fetchError);
-          const cachedPlaylists = localStorage.getItem("podcast_playlists_all_offline_cache");
-          if (cachedPlaylists) {
-            try {
-              playlists = JSON.parse(cachedPlaylists);
-            } catch (e) {
-              console.error("Failed to parse cached playlists", e);
-            }
+        // Read from the cache first. Which playlists are fully downloaded is a
+        // purely local question, so the network is only consulted when nothing
+        // has been cached yet — not on every three second tick.
+        let playlists: any[] = readJson<any[]>("podcast_playlists_all_offline_cache", []);
+        if (!Array.isArray(playlists) || playlists.length === 0) {
+          try {
+            playlists = await apiClient.get("playlists.php", { action: "list" });
+            writeJson("podcast_playlists_all_offline_cache", playlists);
+          } catch (fetchError) {
+            console.warn("Offline: no cached playlists available in DownloadedList", fetchError);
+            playlists = [];
           }
         }
         
@@ -58,19 +57,19 @@ export default function DownloadedList() {
           new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
         );
 
-        setIndividualDownloads(sorted);
+        if (active) setIndividualDownloads(sorted);
       } catch (error) {
         console.error("Error loading downloads:", error);
       } finally {
-        setIsLoading(false);
+        if (active) setIsLoading(false);
       }
     }
 
-    // Refresh every few seconds to catch new downloads
-    const interval = setInterval(filterDownloads, 3000);
-    filterDownloads();
-
-    return () => clearInterval(interval);
+    // The playlist list is fetched once here and reused on every refresh.
+    // This used to call the API every three seconds for as long as the page
+    // stayed open, which burned mobile data to watch a list that rarely
+    // changed. Downloads now announce themselves when they happen.
+    return subscribeToDownloads(() => {}, filterDownloads);
   }, []);
 
   if (isLoading && individualDownloads.length === 0) {

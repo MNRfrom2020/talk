@@ -1,7 +1,8 @@
 
 
 import type { Playlist, Podcast } from "@/lib/types";
-import React, {
+import type React from "react";
+import {
   createContext,
   useCallback,
   useContext,
@@ -10,24 +11,15 @@ import React, {
 } from "react";
 import { useUser } from "./UserContext";
 import { apiClient } from "@/lib/api-client";
+import {
+  loadLocalPlaylists,
+  persistLocalPlaylists,
+  getOfflineCache,
+} from "@/lib/favoritesDB";
 
 
-const PLAYLIST_STORAGE_KEY = "podcast_playlists_guest";
 const FAVORITES_PLAYLIST_NAME = "Favorites";
 const GUEST_FAVORITES_PLAYLIST_ID = "favorites-guest";
-
-const hasSuperUserRole = (role?: string | string[]) => {
-  const userRoles = Array.isArray(role) ? role : [role || ""];
-  return userRoles.some((item) => item.toLowerCase().trim() === "super user");
-};
-
-// Matches backend verifyUserRole: ['super user', 'subscriber', 'contributor']
-const hasCloudSyncRole = (role?: string | string[]) => {
-  const allowedRoles = ['super user', 'subscriber', 'contributor'];
-  const userRoles = Array.isArray(role) ? role : [role || ""];
-  return userRoles.some((item) => allowedRoles.includes(item.toLowerCase().trim()));
-};
-
 
 interface PlaylistContextType {
   playlists: Playlist[];
@@ -68,19 +60,14 @@ export const PlaylistProvider = ({
   children: React.ReactNode;
 }) => {
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
-  const { user, loading: userLoading, toggleFavoritePlaylist: toggleFavoritePlaylistInUser } = useUser();
+  const { user, loading: userLoading } = useUser();
   const [FAVORITES_PLAYLIST_ID, setFavoritesPlaylistId] = useState<string | undefined>();
-  // All syncing roles (super user, subscriber, contributor) can save to the cloud
-  const needsCloudSync = !user.isGuest && !!user.uid && hasCloudSyncRole(user.role);
 
   useEffect(() => {
     const loadPlaylists = async () => {
-      // Helper function to update state and cache to storage
       const updateAndCachePlaylists = (newPlaylists: Playlist[], favId?: string) => {
         setPlaylists(newPlaylists);
         if (favId) setFavoritesPlaylistId(favId);
-        // Cache All playlists for offline recovery
-        localStorage.setItem("podcast_playlists_all_offline_cache", JSON.stringify(newPlaylists));
       };
 
       try {
@@ -92,160 +79,97 @@ export const PlaylistProvider = ({
           isPredefined: p.isPredefined !== undefined ? !!p.isPredefined : true,
         }));
 
+        // ── Load local data from IndexedDB ──
+        let localData = await loadLocalPlaylists();
 
-        if (user.isGuest) {
+        // ── Migration: move localStorage data to IndexedDB on first run ──
+        if (!localData) {
           try {
-            const storedPlaylists = localStorage.getItem(PLAYLIST_STORAGE_KEY);
-            const guestPlaylists = storedPlaylists ? JSON.parse(storedPlaylists) : [];
-
-            const guestFavoriteIds = guestPlaylists
-              .filter((p: { isFavorite?: boolean }) => p.isFavorite)
-              .map((p: { id: string }) => p.id);
-
-            predefinedPlaylists = predefinedPlaylists.map(p => ({
-              ...p,
-              isFavorite: guestFavoriteIds.includes(p.id),
-            }));
-
-            let userOnlyPlaylists = guestPlaylists.filter((p: Playlist) => !predefinedPlaylists.some(pre => pre.id === p.id));
-
-            let favoritesPlaylist = userOnlyPlaylists.find((p: Playlist) => p.name === FAVORITES_PLAYLIST_NAME);
-            if (!favoritesPlaylist) {
-              favoritesPlaylist = { id: GUEST_FAVORITES_PLAYLIST_ID, name: FAVORITES_PLAYLIST_NAME, podcast_ids: [], isPredefined: false, isFavorite: false, created_at: new Date().toISOString(), cover: null };
-              userOnlyPlaylists.unshift(favoritesPlaylist);
+            const legacyRaw = localStorage.getItem("podcast_playlists_guest");
+            if (legacyRaw) {
+              const legacyPlaylists: Playlist[] = JSON.parse(legacyRaw);
+              await persistLocalPlaylists(legacyPlaylists);
+              localData = await loadLocalPlaylists();
+              // Clean up legacy localStorage after successful migration
+              localStorage.removeItem("podcast_playlists_guest");
             }
-
-            updateAndCachePlaylists([...predefinedPlaylists, ...userOnlyPlaylists], favoritesPlaylist.id);
-
-          } catch (error) {
-            console.error("Failed to load guest playlists from localStorage", error);
-            updateAndCachePlaylists(predefinedPlaylists);
-          }
-        } else {
-          // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-          // 🏠 LOCAL USERS (Normal MNR users): Use generic keys, no cloud sync
-          // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-          if (!needsCloudSync) {
-            try {
-              const storedPlaylists = localStorage.getItem(PLAYLIST_STORAGE_KEY);
-              const guestPlaylists = storedPlaylists ? JSON.parse(storedPlaylists) : [];
-
-              const guestFavoriteIds = guestPlaylists
-                .filter((p: { isFavorite?: boolean }) => p.isFavorite)
-                .map((p: { id: string }) => p.id);
-
-              predefinedPlaylists = predefinedPlaylists.map(p => ({
-                ...p,
-                isFavorite: guestFavoriteIds.includes(p.id),
-              }));
-
-              let userOnlyPlaylists = guestPlaylists.filter((p: Playlist) => !predefinedPlaylists.some(pre => pre.id === p.id));
-
-              let favoritesPlaylist = userOnlyPlaylists.find((p: Playlist) => p.name === FAVORITES_PLAYLIST_NAME);
-              if (!favoritesPlaylist) {
-                favoritesPlaylist = { id: GUEST_FAVORITES_PLAYLIST_ID, name: FAVORITES_PLAYLIST_NAME, podcast_ids: [], isPredefined: false, isFavorite: false, created_at: new Date().toISOString(), cover: null };
-                userOnlyPlaylists.unshift(favoritesPlaylist);
-              }
-
-              updateAndCachePlaylists([...predefinedPlaylists, ...userOnlyPlaylists], favoritesPlaylist.id);
-            } catch (error) {
-              console.error("Failed to load local playlists", error);
-              updateAndCachePlaylists(predefinedPlaylists);
-            }
-          } else {
-            // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-            // ☁️ SUPER USERS: Use cloud sync with UUID
-            // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-          try {
-             // 1. Fetch Cloud Playlists (user-created)
-             const userPlaylistsDb = await apiClient.get('playlists.php', { action: 'list', user_uid: user.uid });
-             const cloudPlaylists: Playlist[] = (userPlaylistsDb || []).map((p: any) => ({
-              ...p,
-              id: String(p.id),
-              isPredefined: false,
-             }));
-
-
-             // 2. Fetch Favorite Data for predefined playlists
-             let favoritePlaylistIds: string[] = [];
-             try {
-                const favoritesData = await apiClient.get('actions.php', { action: 'get_user_favorites', uid: user.uid });
-                favoritePlaylistIds = favoritesData?.playlist_ids || [];
-             } catch (err) {
-             }
-
-             // 3. Apply favorite status to predefined playlists
-             predefinedPlaylists = predefinedPlaylists.map(p => ({
-              ...p,
-              isFavorite: favoritePlaylistIds.includes(p.id),
-             }));
-
-
-             // 4. Find or Create "Favorites" playlist
-             let favPlaylist = cloudPlaylists.find((p: any) => p.name === FAVORITES_PLAYLIST_NAME);
-             if (favPlaylist) {
-               updateAndCachePlaylists([...predefinedPlaylists, ...cloudPlaylists], favPlaylist.id);
-             } else {
-               if (user.isExpired) {
-                   // If expired, just mock it locally so UI works
-                   favPlaylist = { id: Date.now().toString(), name: FAVORITES_PLAYLIST_NAME, podcast_ids: [], isPredefined: false, isFavorite: false, created_at: new Date().toISOString(), cover: null };
-                   updateAndCachePlaylists([...predefinedPlaylists, ...cloudPlaylists, favPlaylist], favPlaylist.id);
-               } else {
-                   // Create on Cloud
-                   await apiClient.post('actions.php?action=save_user_playlist', {
-                       user_uid: user.uid, role: user.role, name: FAVORITES_PLAYLIST_NAME, podcast_ids: []
-                   });
-                   const refreshed = await apiClient.get('playlists.php', { action: 'list', user_uid: user.uid });
-                   const updatedUserPlaylists = (refreshed || []).map((p: any) => ({...p, id: String(p.id)}));
-                   const newFav = updatedUserPlaylists.find((p: any) => p.name === FAVORITES_PLAYLIST_NAME);
-                   updateAndCachePlaylists([...predefinedPlaylists, ...updatedUserPlaylists], newFav ? newFav.id : undefined);
-               }
-             }
-          } catch (e) {
-             updateAndCachePlaylists(predefinedPlaylists);
-          }
+          } catch {
+            // ignore migration errors
           }
         }
-      } catch (err) {
-          console.error("Error fetching predefined playlists from API (assuming offline):", err);
-          
-          // Attempt to load from all-in-one offline cache
-          const offlineCache = localStorage.getItem("podcast_playlists_all_offline_cache");
-          if (offlineCache) {
-             try {
-                const parsed = JSON.parse(offlineCache);
-                const favPlaylist = parsed.find((p: Playlist) => p.name === FAVORITES_PLAYLIST_NAME);
-                setPlaylists(parsed);
-                if(favPlaylist) setFavoritesPlaylistId(favPlaylist.id);
-             } catch(e) {}
+
+        if (localData) {
+          // Apply favorite status from IndexedDB
+          const { favoriteIds, userPlaylists } = localData;
+
+          predefinedPlaylists = predefinedPlaylists.map((p) => ({
+            ...p,
+            isFavorite: favoriteIds.includes(String(p.id)),
+          }));
+
+          // Find or create "Favorites" playlist
+          let favoritesPlaylist = userPlaylists.find(
+            (p) => p.name === FAVORITES_PLAYLIST_NAME,
+          );
+          if (!favoritesPlaylist) {
+            favoritesPlaylist = {
+              id: GUEST_FAVORITES_PLAYLIST_ID,
+              name: FAVORITES_PLAYLIST_NAME,
+              podcast_ids: [],
+              isPredefined: false,
+              isFavorite: false,
+              created_at: new Date().toISOString(),
+              cover: null,
+            };
+            userPlaylists.unshift(favoritesPlaylist);
           }
+
+          updateAndCachePlaylists(
+            [...predefinedPlaylists, ...userPlaylists],
+            favoritesPlaylist.id,
+          );
+        } else {
+          // No local data — start fresh with empty Favorites playlist
+          const favoritesPlaylist: Playlist = {
+            id: GUEST_FAVORITES_PLAYLIST_ID,
+            name: FAVORITES_PLAYLIST_NAME,
+            podcast_ids: [],
+            isPredefined: false,
+            isFavorite: false,
+            created_at: new Date().toISOString(),
+            cover: null,
+          };
+          updateAndCachePlaylists(
+            [...predefinedPlaylists, favoritesPlaylist],
+            favoritesPlaylist.id,
+          );
+        }
+      } catch (err) {
+        console.error("Error fetching predefined playlists from API (trying offline cache):", err);
+
+        // Fallback: try IndexedDB offline cache
+        const offlineCache = await getOfflineCache();
+        if (offlineCache) {
+          const favPlaylist = offlineCache.find(
+            (p) => p.name === FAVORITES_PLAYLIST_NAME,
+          );
+          setPlaylists(offlineCache);
+          if (favPlaylist) setFavoritesPlaylistId(favPlaylist.id);
+        }
       }
     };
 
     if (!userLoading) {
-       loadPlaylists();
+      loadPlaylists();
     }
   }, [user, userLoading]);
 
-  const persistGenericPlaylists = useCallback((updatedPlaylists: Playlist[]) => {
+  const persistGenericPlaylists = useCallback(async (updatedPlaylists: Playlist[]) => {
     try {
-      const nonPredefinedPlaylists = updatedPlaylists.filter((p) => !p.isPredefined);
-      const predefinedFavorites = updatedPlaylists
-        .filter((p) => p.isPredefined && p.isFavorite)
-        .map((p) => ({ id: p.id, isFavorite: true }));
-
-      const dataToSave = [...nonPredefinedPlaylists, ...predefinedFavorites];
-
-      localStorage.setItem(PLAYLIST_STORAGE_KEY, JSON.stringify(dataToSave));
-      localStorage.setItem(
-        "podcast_playlists_all_offline_cache",
-        JSON.stringify(updatedPlaylists),
-      );
+      await persistLocalPlaylists(updatedPlaylists);
     } catch (error) {
-      console.error("Failed to save local playlists to localStorage", error);
+      console.error("Failed to save playlists to IndexedDB", error);
     }
-
     setPlaylists(updatedPlaylists);
   }, []);
 
@@ -253,83 +177,23 @@ export const PlaylistProvider = ({
       persistGenericPlaylists(updatedPlaylists);
   };
 
-  const savePlaylistsForUser = (updatedPlaylists: Playlist[]) => {
-    if (needsCloudSync && user.uid) {
-      try {
-        const userSpecificKey = `podcast_playlists_${user.uid}`;
-        const allPlaylists = updatedPlaylists.filter(p => !p.isPredefined || p.isFavorite);
-        localStorage.setItem(userSpecificKey, JSON.stringify(allPlaylists));
-      } catch (error) {
-        console.error("Failed to save user playlists to localStorage", error);
-      }
-    } else {
-      savePlaylistsForGuest(updatedPlaylists);
-      return;
-    }
-    setPlaylists(updatedPlaylists);
-  };
-
   const createPlaylist = useCallback(
     async (name: string, podcastIds: string[] = [], cover: string | null = null) => {
       if (name === FAVORITES_PLAYLIST_NAME) return;
 
-      if (user.isGuest) {
-        const newPlaylist: Playlist = {
-          id: Date.now().toString(),
-          name,
-          podcast_ids: podcastIds,
-          isPredefined: false,
-          isFavorite: false,
-          created_at: new Date().toISOString(),
-          cover: cover,
-        };
-        const updatedPlaylists = [...playlists, newPlaylist];
-        savePlaylistsForGuest(updatedPlaylists);
-      } else {
-        if (needsCloudSync && user.uid && !user.isExpired) {
-          try {
-            const response = await apiClient.post('actions.php?action=save_user_playlist', {
-              user_uid: user.uid,
-              role: user.role,
-              name: name,
-              podcast_ids: podcastIds,
-              cover: cover
-            });
-
-            const newId = response?.id || Date.now().toString();
-
-            const newPlaylist: Playlist = {
-              id: newId,
-              name,
-              podcast_ids: podcastIds,
-              isPredefined: false,
-              isFavorite: false,
-              created_at: new Date().toISOString(),
-              cover: cover,
-            };
-            const updatedPlaylists = [...playlists, newPlaylist];
-            savePlaylistsForUser(updatedPlaylists);
-          } catch (error) {
-            console.error("Failed to create user playlist on cloud:", error);
-            // Optionally, we could show a toast or fallback, but failing loudly is better for sync
-          }
-        } else {
-           // Local-only / non-syncing user fallback
-           const newPlaylist: Playlist = {
-            id: Date.now().toString(),
-            name,
-            podcast_ids: podcastIds,
-            isPredefined: false,
-            isFavorite: false,
-            created_at: new Date().toISOString(),
-            cover: cover,
-          };
-           const updatedPlaylists = [...playlists, newPlaylist];
-           savePlaylistsForUser(updatedPlaylists);
-        }
-      }
+      const newPlaylist: Playlist = {
+        id: crypto.randomUUID?.() || Date.now().toString(),
+        name,
+        podcast_ids: podcastIds,
+        isPredefined: false,
+        isFavorite: false,
+        created_at: new Date().toISOString(),
+        cover: cover,
+      };
+      const updatedPlaylists = [...playlists, newPlaylist];
+      savePlaylistsForGuest(updatedPlaylists);
     },
-    [playlists, user],
+    [playlists, savePlaylistsForGuest],
   );
 
   const updatePlaylist = useCallback(
@@ -349,38 +213,9 @@ export const PlaylistProvider = ({
         p.id === playlistId ? updatedData : p
       );
 
-      if (user.isGuest) {
-        // Guest: save to generic localStorage
-        persistGenericPlaylists(updatedPlaylists);
-      } else if (needsCloudSync) {
-        // Super User: update state immediately, then sync to cloud
-        if (!user.uid) {
-          throw new Error("User not logged in.");
-        }
-
-        setPlaylists(updatedPlaylists);
-
-        try {
-          await apiClient.post("actions.php?action=save_user_playlist", {
-            id: playlistId,
-            user_uid: user.uid,
-            role: user.role,
-            name: normalizedData.name,
-            cover: normalizedData.cover,
-          });
-        } catch (error) {
-          // Revert on cloud sync failure
-          setPlaylists(playlists);
-          throw error;
-        }
-      } else {
-        // Local/DB user (non-super-user, logged in): save to localStorage only
-        // Update state immediately and persist to the same storage key that
-        // loadPlaylists reads from for local users.
-        persistGenericPlaylists(updatedPlaylists);
-      }
+      savePlaylistsForGuest(updatedPlaylists);
     },
-    [playlists, user, needsCloudSync, persistGenericPlaylists]
+    [playlists, savePlaylistsForGuest]
   );
 
   const deletePlaylist = useCallback(
@@ -388,17 +223,10 @@ export const PlaylistProvider = ({
       const playlistToDelete = playlists.find(p => p.id === playlistId);
       if (!playlistToDelete || playlistToDelete.isPredefined || playlistToDelete.name === FAVORITES_PLAYLIST_NAME) return;
 
-      if (user.isGuest) {
-        const updatedPlaylists = playlists.filter(
-          (playlist) => playlist.id !== playlistId
-        );
-        savePlaylistsForGuest(updatedPlaylists);
-      } else {
-        const updatedPlaylists = playlists.filter(p => p.id !== playlistId);
-        savePlaylistsForUser(updatedPlaylists);
-      }
+      const updatedPlaylists = playlists.filter(p => p.id !== playlistId);
+      savePlaylistsForGuest(updatedPlaylists);
     },
-    [playlists, user],
+    [playlists, savePlaylistsForGuest],
   );
 
   const addPodcastToGuestPlaylist = (playlistId: string, podcastId: string) => {
@@ -421,27 +249,7 @@ export const PlaylistProvider = ({
       const newPodcastIds = [...playlist.podcast_ids, podcastId];
       const updatedPlaylists = playlists.map(p => p.id === playlistId ? {...p, podcast_ids: newPodcastIds} : p);
 
-      // Optimistic UI update
-      setPlaylists(updatedPlaylists);
-
-      // Cloud sync — use granular add endpoint
-      if (needsCloudSync && user.uid && !user.isExpired) {
-        try {
-          await apiClient.post('actions.php?action=add_to_user_playlist', {
-            user_uid: user.uid,
-            role: user.role,
-            playlist_id: playlistId,
-            podcast_id: podcastId,
-          });
-        } catch (err) {
-          // Revert on failure
-          console.error('Failed to sync playlist add to DB:', err);
-          setPlaylists(playlists);
-          throw err;
-        }
-      } else {
-        savePlaylistsForUser(updatedPlaylists);
-      }
+      savePlaylistsForGuest(updatedPlaylists);
   };
 
   const removePodcastFromGuestPlaylist = (playlistId: string, podcastId: string) => {
@@ -464,27 +272,7 @@ export const PlaylistProvider = ({
     const newPodcastIds = playlist.podcast_ids.filter((id) => id !== podcastId);
     const updatedPlaylists = playlists.map(p => p.id === playlistId ? {...p, podcast_ids: newPodcastIds} : p);
 
-    // Optimistic UI update
-    setPlaylists(updatedPlaylists);
-
-    // Cloud sync — use granular remove endpoint
-    if (needsCloudSync && user.uid && !user.isExpired) {
-      try {
-        await apiClient.post('actions.php?action=remove_from_user_playlist', {
-          user_uid: user.uid,
-          role: user.role,
-          playlist_id: playlistId,
-          podcast_id: podcastId,
-        });
-      } catch (err) {
-        // Revert on failure
-        console.error('Failed to sync playlist remove to DB:', err);
-        setPlaylists(playlists);
-        throw err;
-      }
-    } else {
-      savePlaylistsForUser(updatedPlaylists);
-    }
+    savePlaylistsForGuest(updatedPlaylists);
   };
 
 
@@ -492,30 +280,38 @@ export const PlaylistProvider = ({
     const playlist = playlists.find((p) => p.id === playlistId);
     if (!playlist) return;
 
+    const existing = playlist.podcast_ids ?? [];
+    const incoming = orderedPodcastIds ?? [];
+    if (existing.length === 0 || incoming.length === 0) return;
+
+    // The grid only renders the current page (and a search filter narrows it
+    // further), so `incoming` can be a strict subset of the playlist. Writing
+    // it as the whole list silently dropped every episode that was not on
+    // screen. Instead, keep the full list and move the reordered items into
+    // the slots they already occupied.
+    const incomingSet = new Set(incoming);
+    const nextIds = existing.slice();
+    let cursor = 0;
+    for (let i = 0; i < existing.length; i += 1) {
+      if (!incomingSet.has(existing[i])) continue;
+      nextIds[i] = incoming[cursor];
+      cursor += 1;
+    }
+
+    // Never write a list that lost or gained an episode.
+    if (
+      nextIds.length !== existing.length ||
+      new Set(nextIds).size !== new Set(existing).size
+    ) {
+      console.warn("reorderUserPlaylist: refusing to write an order that changed the ids");
+      return;
+    }
+
     const updatedPlaylists = playlists.map(p =>
-      p.id === playlistId ? { ...p, podcast_ids: orderedPodcastIds } : p
+      p.id === playlistId ? { ...p, podcast_ids: nextIds } : p
     );
 
-    // Optimistic UI update
-    setPlaylists(updatedPlaylists);
-
-    // Cloud sync — use reorder endpoint
-    if (needsCloudSync && user.uid && !user.isExpired) {
-      try {
-        await apiClient.post('actions.php?action=reorder_user_playlist', {
-          user_uid: user.uid,
-          role: user.role,
-          playlist_id: playlistId,
-          podcast_ids: orderedPodcastIds,
-        });
-      } catch (err) {
-        console.error('Failed to sync playlist reorder to DB:', err);
-        setPlaylists(playlists);
-        throw err;
-      }
-    } else {
-      savePlaylistsForUser(updatedPlaylists);
-    }
+    savePlaylistsForGuest(updatedPlaylists);
   };
 
   const getPodcastsForPlaylist = useCallback(
@@ -538,31 +334,15 @@ export const PlaylistProvider = ({
   
   const toggleFavorite = useCallback(
     async (playlistId: string) => {
-       const playlist = playlists.find(p => p.id === playlistId);
-       if (!playlist || !playlist.isPredefined) return;
+       const playlist = playlists.find(p => String(p.id) === String(playlistId));
+       if (!playlist) return;
 
-       if (user.isGuest) {
-          // Guest: local only
-          const updatedPlaylist = { ...playlist, isFavorite: !playlist.isFavorite };
-          const updatedPlaylists = playlists.map(p => p.id === playlistId ? updatedPlaylist : p);
-          savePlaylistsForGuest(updatedPlaylists);
-       } else {
-          // Optimistic UI update immediately
-          const updatedPlaylist = { ...playlist, isFavorite: !playlist.isFavorite };
-          const updatedPlaylists = playlists.map(p => p.id === playlistId ? updatedPlaylist : p);
-          savePlaylistsForUser(updatedPlaylists);
-
-          // Cloud sync for all allowed roles (super user, subscriber, contributor)
-          if (needsCloudSync && !user.isExpired) {
-             toggleFavoritePlaylistInUser(playlistId).catch(err => {
-               console.error('Failed to sync favorite to database:', err);
-               // Revert optimistic update on failure
-               setPlaylists(playlists);
-             });
-          }
-       }
+       // All users (guest + logged-in): local only, no cloud sync
+       const updatedPlaylist = { ...playlist, isFavorite: !playlist.isFavorite };
+       const updatedPlaylists = playlists.map(p => String(p.id) === String(playlistId) ? updatedPlaylist : p);
+       savePlaylistsForGuest(updatedPlaylists);
     },
-    [playlists, user, toggleFavoritePlaylistInUser, needsCloudSync]
+    [playlists, savePlaylistsForGuest]
   );
 
   const isFavoritePodcast = useCallback(
@@ -597,47 +377,14 @@ export const PlaylistProvider = ({
         ));
       }
 
-      try {
-        if (user.isGuest) {
-          // Guest: local only
-          if (isAlreadyFavorite) {
-            removePodcastFromGuestPlaylist(FAVORITES_PLAYLIST_ID, podcastId);
-          } else {
-            addPodcastToGuestPlaylist(FAVORITES_PLAYLIST_ID, podcastId);
-          }
-        } else {
-          if (needsCloudSync && user.uid && !user.isExpired) {
-            // ── Atomic DB toggle via new endpoint ──
-            await apiClient.post('actions.php?action=toggle_favorite_podcast', {
-              uid: user.uid,
-              podcast_id: podcastId,
-            });
-            // Sync local state too
-            if (isAlreadyFavorite) {
-              removePodcastFromGuestPlaylist(FAVORITES_PLAYLIST_ID, podcastId);
-            } else {
-              addPodcastToGuestPlaylist(FAVORITES_PLAYLIST_ID, podcastId);
-            }
-          } else {
-            // Local-only logged-in user (no sync role)
-            if (isAlreadyFavorite) {
-              removePodcastFromGuestPlaylist(FAVORITES_PLAYLIST_ID, podcastId);
-            } else {
-              addPodcastToGuestPlaylist(FAVORITES_PLAYLIST_ID, podcastId);
-            }
-          }
-        }
-      } catch (error) {
-        console.error("Failed to toggle favorite podcast", error);
-        // Revert optimistic update on failure
-        if (favPlaylist) {
-          setPlaylists(prev => prev.map(p =>
-            p.id === FAVORITES_PLAYLIST_ID ? favPlaylist : p
-          ));
-        }
+      // All users (guest + logged-in): local only, no cloud sync
+      if (isAlreadyFavorite) {
+        removePodcastFromGuestPlaylist(FAVORITES_PLAYLIST_ID, podcastId);
+      } else {
+        addPodcastToGuestPlaylist(FAVORITES_PLAYLIST_ID, podcastId);
       }
     },
-    [FAVORITES_PLAYLIST_ID, isFavoritePodcast, playlists, user, needsCloudSync,
+    [FAVORITES_PLAYLIST_ID, isFavoritePodcast, playlists,
      addPodcastToGuestPlaylist, removePodcastFromGuestPlaylist],
   );
 

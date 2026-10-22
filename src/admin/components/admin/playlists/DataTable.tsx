@@ -2,8 +2,8 @@
 import * as React from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import {
-  ColumnDef,
-  SortingState,
+  type ColumnDef,
+  type SortingState,
   getCoreRowModel,
   getSortedRowModel,
   useReactTable,
@@ -18,7 +18,7 @@ import {
   DialogTitle,
 } from "@admin/components/ui/dialog";
 import PlaylistForm from "./PlaylistForm";
-import type { Playlist, Podcast } from "@admin/lib/types";
+import type { Artist, Category, Playlist, Podcast } from "@admin/lib/types";
 import { ScrollArea } from "@admin/components/ui/scroll-area";
 import { CellActions } from "./columns";
 import PlaylistCard from "./PlaylistCard";
@@ -30,7 +30,8 @@ import {
   SheetTrigger,
 } from "@admin/components/ui/sheet";
 import AudioForm from "../audios/AudioForm";
-import { api } from "@admin/lib/api";
+import { reorderPlaylist } from "@admin/lib/actions";
+import { getArtists, getCategories } from "@admin/lib/data";
 import { useToast } from "@admin/hooks/use-toast";
 
 const ITEMS_PER_PAGE = 20;
@@ -130,12 +131,7 @@ const PlaylistDetailSheet = ({
   };
 
   const saveOrder = (newIds: string[]) => {
-    api
-      .post("/playlists.php", {
-        action: "reorder",
-        playlist_id: playlist.id,
-        podcast_ids: newIds,
-      })
+    reorderPlaylist(playlist.id, newIds)
       .then(() => {
         toast({ title: "Order saved" });
         if (onReorderComplete) onReorderComplete();
@@ -285,7 +281,10 @@ export function PlaylistsDataTable<TData extends Playlist, TValue>({
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const page = searchParams.get("page") ?? "1";
-  const currentPage = Number(page);
+  // Guard against `?page=` or `?page=abc`, which otherwise produce NaN and
+  // leave both pager buttons enabled.
+  const parsedPage = Number(page);
+  const currentPage = Number.isFinite(parsedPage) && parsedPage >= 1 ? parsedPage : 1;
 
   const [sorting, setSorting] = React.useState<SortingState>([]);
   const [rowSelection, setRowSelection] = React.useState({});
@@ -294,6 +293,22 @@ export function PlaylistsDataTable<TData extends Playlist, TValue>({
   const [selectedPodcast, setSelectedPodcast] = React.useState<Podcast | null>(
     null,
   );
+
+  // The audio editor needs the full artist/category lists; the playlist page
+  // does not receive them as props, and without them AudioForm would render
+  // empty pickers (or crash when they were required).
+  const [taxonomy, setTaxonomy] = React.useState<{
+    artists: Artist[];
+    categories: Category[];
+  }>({ artists: [], categories: [] });
+
+  React.useEffect(() => {
+    let cancelled = false;
+    Promise.all([getArtists(), getCategories()]).then(([artists, categories]) => {
+      if (!cancelled) setTaxonomy({ artists, categories });
+    });
+    return () => { cancelled = true; };
+  }, []);
 
   const [selectedPlaylist, setSelectedPlaylist] =
     React.useState<TData | null>(null);
@@ -445,6 +460,8 @@ export function PlaylistsDataTable<TData extends Playlist, TValue>({
           <ScrollArea className="max-h-[80vh] pr-6">
             <AudioForm
               podcast={selectedPodcast}
+              artists={taxonomy.artists}
+              categories={taxonomy.categories}
               onClose={() => setIsAudioFormOpen(false)}
             />
           </ScrollArea>

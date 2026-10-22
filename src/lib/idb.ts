@@ -4,9 +4,41 @@ import type { Podcast } from "./types";
 import { announceDownloadChange } from "./download-events";
 
 const DB_NAME = "audio-db";
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const LEGACY_STORE_NAME = "audios";
 const STORE_NAME = "audios_v2";
+
+/**
+ * What the storage screen needs to know about a download without opening the
+ * file.
+ *
+ * These four live here rather than being joined in from the playback progress
+ * and listening history databases, because both of those lose data: progress
+ * expires after 30 days and history is trimmed to the last 50 episodes. An
+ * episode downloaded six months ago and never played again would have had no
+ * record to answer "when was this last heard" from, which is exactly the
+ * question the storage screen is asked to answer.
+ */
+export interface DownloadMeta {
+  /** Blob length at download time. Backfilled for pre-v3 records. */
+  sizeBytes: number;
+  downloadedAt: number;
+  /** Last time this episode was actually played, or null if never. */
+  lastPlayedAt: number | null;
+  /** Set when playback reached the end, which the progress store cannot say. */
+  completed: boolean;
+}
+
+/**
+ * The stored shape is partial: a record written before v3 has no `meta` at all,
+ * and a record mid-backfill has some fields but not others.
+ */
+interface StoredDownloadMeta {
+  sizeBytes?: number;
+  downloadedAt?: number | null;
+  lastPlayedAt?: number | null;
+  completed?: boolean;
+}
 
 interface AudioDB extends DBSchema {
   [LEGACY_STORE_NAME]: {
@@ -22,6 +54,8 @@ interface AudioDB extends DBSchema {
       id: string;
       podcast: Podcast;
       blob: Blob;
+      // Absent on records written before v3; see backfillDownloadMeta.
+      meta?: StoredDownloadMeta;
     };
   };
 }
@@ -45,6 +79,77 @@ const getDb = () => {
   return dbPromise;
 };
 
+/**
+ * Fills in the metadata that v3 added, for downloads made before it existed.
+ *
+ * The size is the one field that can be recovered exactly and cheaply: the blob
+ * is already sitting in the record, so `blob.size` is a property read rather
+ * than another download. The other three are unknowable for an old file and are
+ * recorded as unknown rather than guessed — `downloadedAt` is left null so the
+ * screen can say "unknown" instead of implying the file arrived today.
+ *
+ * Runs once, lazily, the first time the storage screen asks for a total.
+ */
+let backfillPromise: Promise<void> | null = null;
+
+export function backfillDownloadMeta(): Promise<void> {
+  if (backfillPromise) return backfillPromise;
+
+  backfillPromise = (async () => {
+    const db = getDb();
+    if (!db) return;
+    const dbInstance = await db;
+
+    const openSafeCursor = async (db: IDBPDatabase<AudioDB>) => {
+      try {
+        return await db.transaction(STORE_NAME, "readwrite").store.openCursor();
+      } catch {
+        // A read-write cursor can be refused, e.g. when another tab holds the
+        // store open. The screen then shows undated rows instead of failing.
+        return null;
+      }
+    };
+
+    const cursor = await openSafeCursor(dbInstance);
+    if (!cursor) return;
+
+    // The blob is deliberately left in place: rewriting a record means
+    // re-serialising the file, and reading every download back would be slow
+    // and could fail on a large library for no gain.
+    const stale: string[] = [];
+    for await (const record of cursor) {
+      if (record?.value.meta?.sizeBytes !== undefined) continue;
+      stale.push(record.key);
+    }
+    if (!stale.length) return;
+
+    const tx = dbInstance.transaction(STORE_NAME, "readwrite");
+    await Promise.all(
+      stale.map(async (id) => {
+        const record = await tx.store.get(id);
+        if (!record) return;
+        await tx.store.put({
+          ...record,
+          meta: {
+            sizeBytes: record.blob?.size ?? 0,
+            downloadedAt: null,
+            lastPlayedAt: null,
+            completed: false,
+            ...record.meta,
+          },
+        });
+      }),
+    );
+    await tx.done;
+  })().catch((error) => {
+    console.error("Download metadata backfill failed:", error);
+    // Allow a retry on the next visit rather than caching the failure forever.
+    backfillPromise = null;
+  });
+
+  return backfillPromise;
+}
+
 async function fetchAsBase64(url: string): Promise<string | null> {
   if (!url) return null;
   try {
@@ -62,7 +167,12 @@ async function fetchAsBase64(url: string): Promise<string | null> {
   }
 }
 
-export async function saveAudio(podcast: Podcast, blob: Blob) {
+export interface SaveAudioOptions {
+  /** Carried over so a re-download does not reset what is already known. */
+  meta?: Partial<StoredDownloadMeta>;
+}
+
+export async function saveAudio(podcast: Podcast, blob: Blob, options: SaveAudioOptions = {}) {
   const db = getDb();
   if (!db) return;
   const dbInstance = await db;
@@ -76,7 +186,20 @@ export async function saveAudio(podcast: Podcast, blob: Blob) {
     }
   }
 
-  await dbInstance.put(STORE_NAME, { id: podcast.id, podcast: updatedPodcast, blob });
+  // blob.size is exact and free, unlike anything measured from a response
+  // header, so the storage total never drifts from what is actually stored.
+  await dbInstance.put(STORE_NAME, {
+    id: podcast.id,
+    podcast: updatedPodcast,
+    blob,
+    meta: {
+      sizeBytes: blob.size,
+      downloadedAt: Date.now(),
+      lastPlayedAt: null,
+      completed: false,
+      ...options.meta,
+    },
+  });
 
   // Everything that shows a downloaded badge subscribes to this instead of
   // polling IndexedDB, so a download is reflected immediately rather than up
@@ -136,6 +259,101 @@ export async function getDownloadedPodcasts(): Promise<Podcast[]> {
   }
 
   return [...podcasts.values()];
+}
+
+/**
+ * A download as the storage screen needs it: the episode, plus the size and
+ * dates it cannot work out for itself.
+ *
+ * `downloadedAt` and `lastPlayedAt` are nullable because they are genuinely
+ * unknown for a file downloaded before v3, and a screen that invents a date
+ * there is worse than one that admits it does not know.
+ */
+export interface DownloadedAudioRecord {
+  podcast: Podcast;
+  sizeBytes: number;
+  downloadedAt: number | null;
+  lastPlayedAt: number | null;
+  completed: boolean;
+  /** True while the record predates the metadata and has not been backfilled. */
+  needsBackfill: boolean;
+}
+
+/**
+ * Reads every download with its metadata, backfilling older records first.
+ *
+ * Returns the records rather than just the episodes so a caller can total the
+ * sizes without a second pass, which on a large library would mean loading
+ * every blob into memory a second time.
+ */
+export async function getDownloadedRecords(): Promise<DownloadedAudioRecord[]> {
+  await backfillDownloadMeta();
+
+  const db = getDb();
+  if (!db) return [];
+  const dbInstance = await db;
+  const records: DownloadedAudioRecord[] = [];
+
+  for (const record of await dbInstance.getAll(STORE_NAME)) {
+    records.push({
+      podcast: record.podcast,
+      sizeBytes: record.meta?.sizeBytes ?? record.blob?.size ?? 0,
+      downloadedAt: record.meta?.downloadedAt ?? null,
+      lastPlayedAt: record.meta?.lastPlayedAt ?? null,
+      completed: record.meta?.completed ?? false,
+      needsBackfill: record.meta?.sizeBytes === undefined,
+    });
+  }
+
+  if (dbInstance.objectStoreNames.contains(LEGACY_STORE_NAME)) {
+    // v1 rows have no metadata at all; the size still comes from the blob, so
+    // they belong in the total even though their dates are unknown.
+    for (const record of await dbInstance.getAll(LEGACY_STORE_NAME)) {
+      if (records.some((entry) => entry.podcast.id === record.podcast.id)) continue;
+      records.push({
+        podcast: record.podcast,
+        sizeBytes: record.blob?.size ?? 0,
+        downloadedAt: null,
+        lastPlayedAt: null,
+        completed: false,
+        needsBackfill: true,
+      });
+    }
+  }
+
+  return records;
+}
+
+/**
+ * Records that an episode was played, and whether it finished.
+ *
+ * Only the metadata block is written, never the blob, so this is cheap enough
+ * to call on every pause. The `completed` flag is the reason this exists at
+ * all: the progress store resets the position to zero near the end, which
+ * leaves "finished" and "never started" looking identical.
+ */
+export async function markDownloadPlayed(
+  podcastId: string,
+  update: { lastPlayedAt?: number; completed?: boolean } = {},
+): Promise<void> {
+  const db = getDb();
+  if (!db) return;
+  const dbInstance = await db;
+
+  const tx = dbInstance.transaction(STORE_NAME, "readwrite");
+  const record = await tx.store.get(podcastId);
+  if (record) {
+    await tx.store.put({
+      ...record,
+      meta: {
+        sizeBytes: record.meta?.sizeBytes ?? record.blob?.size ?? 0,
+        downloadedAt: record.meta?.downloadedAt ?? null,
+        lastPlayedAt: update.lastPlayedAt ?? Date.now(),
+        completed: update.completed ?? record.meta?.completed ?? false,
+      },
+    });
+  }
+  await tx.done;
 }
 
 /**

@@ -2,9 +2,9 @@
 import * as React from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import {
-  ColumnDef,
-  SortingState,
-  VisibilityState,
+  type ColumnDef,
+  type SortingState,
+  type VisibilityState,
   getCoreRowModel,
   getSortedRowModel,
   useReactTable,
@@ -30,6 +30,7 @@ interface DataTableProps<TData, TValue> {
   artists: Artist[];
   categories: Category[];
   pageCount: number;
+  onRefresh?: () => void;
 }
 
 export function AudiosDataTable<TData extends Podcast, TValue>({
@@ -38,11 +39,15 @@ export function AudiosDataTable<TData extends Podcast, TValue>({
   artists,
   categories,
   pageCount,
+  onRefresh,
 }: DataTableProps<TData, TValue>) {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const page = searchParams.get("page") ?? "1";
-  const currentPage = Number(page);
+  // `Number("")` is 0 and `Number("abc")` is NaN, both of which break the
+  // pager — fall back to page 1 for anything that is not a real number.
+  const parsedPage = Number(page);
+  const currentPage = Number.isFinite(parsedPage) && parsedPage >= 1 ? parsedPage : 1;
 
   const [sorting, setSorting] = React.useState<SortingState>([]);
   const [columnVisibility, setColumnVisibility] =
@@ -69,13 +74,17 @@ export function AudiosDataTable<TData extends Podcast, TValue>({
         return {
           ...col,
           cell: (props) => (
-            <CellActions {...(props as any)} onEdit={handleEdit as any} />
+            <CellActions
+              {...(props as any)}
+              onEdit={handleEdit as any}
+              onDeleted={onRefresh}
+            />
           ),
         };
       }
       return col;
     });
-  }, [initialColumns]);
+  }, [initialColumns, onRefresh]);
 
   const table = useReactTable({
     data,
@@ -165,7 +174,9 @@ export function AudiosDataTable<TData extends Podcast, TValue>({
               categories={categories}
               onClose={() => {
                   setIsFormOpen(false);
-                  window.location.reload();
+                  // Only refresh after a real save; reloading on Cancel threw
+                  // away the rest of the page's state for nothing.
+                  onRefresh?.();
               }}
             />
           </ScrollArea>

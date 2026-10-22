@@ -2,7 +2,7 @@
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { format, parseISO } from "date-fns";
 
 import { Button } from "@admin/components/ui/button";
@@ -67,7 +67,7 @@ export default function PlaylistForm({
       podcast_ids: Array.isArray(playlist?.podcast_ids)
         ? playlist.podcast_ids
         : [],
-      cover_art: playlist?.cover_art || playlist?.coverArt || "",
+      cover_art: playlist?.coverArt || "",
       created_at: getFormattedDate(playlist?.created_at),
     },
   });
@@ -89,7 +89,9 @@ export default function PlaylistForm({
     setIsSubmitting(false);
 
     if (result.message) {
-      if (result.errors) {
+      // Database failures arrive as a "Database Error: …" message, not as
+      // `errors`, so `errors` alone would report success for a failed save.
+      if (result.errors || result.message.includes("Error")) {
         toast({
           variant: "destructive",
           title: "Error saving system playlist",

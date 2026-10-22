@@ -1,7 +1,8 @@
 
 "use client";
 
-import React, { createContext, useContext, useEffect, useState, useMemo } from "react";
+import type React from "react";
+import { createContext, useContext, useEffect, useState, useMemo } from "react";
 import { themes } from "@admin/lib/themes";
 
 const THEME_STORAGE_KEY = "app_theme";

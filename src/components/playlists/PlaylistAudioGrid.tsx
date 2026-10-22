@@ -2,7 +2,6 @@ import { ChevronUp, ChevronDown, Play, Heart, MoreVertical } from "lucide-react"
 import type { Podcast } from "@/lib/types";
 import { Button } from "@/components/ui/button";
 import { usePlayer } from "@/context/PlayerContext";
-import { usePodcast } from "@/context/PodcastContext";
 import { usePlaylist } from "@/context/PlaylistContext";
 import { useUser } from "@/context/UserContext";
 import { cn } from "@/lib/utils";
@@ -25,16 +24,17 @@ interface PlaylistAudioGridProps {
   playlistId: string;
   onRemove?: (podcastId: string) => void;
   onReorder: (orderedIds: string[]) => void;
+  /** Reordering only makes sense on the full list, not a filtered one. */
+  canReorder?: boolean;
 }
 
 export default function PlaylistAudioGrid({
   podcasts,
-  playlistId,
   onRemove,
   onReorder,
+  canReorder = true,
 }: PlaylistAudioGridProps) {
   const { play, currentTrack, isPlaying, addToQueue } = usePlayer();
-  const { podcasts: allPodcasts } = usePodcast();
   const {
     playlists,
     addPodcastToGuestPlaylist,
@@ -81,11 +81,11 @@ export default function PlaylistAudioGrid({
               aria-label={`Play ${podcast.title}`}
             >
               <div className="relative h-14 w-14 flex-shrink-0 md:h-16 md:w-16">
-                <img
-                  src={podcast.coverArt}
-                  alt={podcast.title}
-                  className="h-full w-full rounded-md object-cover"
-                />
+                <PodcastCover
+              alt={podcast.title}
+              podcast={podcast}
+              className="h-full w-full rounded-md object-cover"
+            />
                 <div
                   className={cn(
                     "absolute inset-0 flex items-center justify-center rounded-md bg-black/40 opacity-0 transition-opacity",
@@ -132,12 +132,13 @@ export default function PlaylistAudioGrid({
                   variant="ghost"
                   size="icon"
                   className="h-6 w-6"
-                  disabled={index === 0}
+                  disabled={!canReorder || index === 0}
                   onClick={(e) => {
                     e.stopPropagation();
                     moveItem(index, "up");
                   }}
                   aria-label="Move up"
+                  title={canReorder ? undefined : "Clear the search box to reorder"}
                 >
                   <ChevronUp className="h-4 w-4" />
                 </Button>
@@ -145,12 +146,13 @@ export default function PlaylistAudioGrid({
                   variant="ghost"
                   size="icon"
                   className="h-6 w-6"
-                  disabled={index === podcasts.length - 1}
+                  disabled={!canReorder || index === podcasts.length - 1}
                   onClick={(e) => {
                     e.stopPropagation();
                     moveItem(index, "down");
                   }}
                   aria-label="Move down"
+                  title={canReorder ? undefined : "Clear the search box to reorder"}
                 >
                   <ChevronDown className="h-4 w-4" />
                 </Button>
@@ -272,3 +274,4 @@ export default function PlaylistAudioGrid({
     </div>
   );
 }
+import PodcastCover from "@/components/podcasts/PodcastCover";

@@ -2,7 +2,7 @@
 import * as React from "react";
 import { Link as NextLink } from "react-router-dom";
 import { Slot } from "@radix-ui/react-slot";
-import { VariantProps, cva } from "class-variance-authority";
+import { type VariantProps, cva } from "class-variance-authority";
 import { PanelLeft } from "lucide-react";
 
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -330,7 +330,15 @@ const SidebarInset = React.forwardRef<
     <main
       ref={ref}
       className={cn(
-        "relative flex min-h-svh flex-1 flex-col bg-background",
+        "relative flex min-h-svh min-w-0 flex-1 flex-col bg-background",
+        // min-w-0 above is load-bearing, not tidiness. A flex item's automatic
+        // minimum size is its min-content width, and it applies to the cross
+        // axis too, so it overrides the stretch of a column flex container.
+        // Any page here holding a horizontally scrolling row of cards — hundreds
+        // of fixed-width, non-shrinking children — pushed this element to the
+        // sum of their widths, and the whole page turned into one horizontal
+        // scroller that moved every row together. Clamping the minimum to zero
+        // keeps each row's own scroll container in charge.
         "peer-data-[variant=inset]:min-h-[calc(100svh-theme(spacing.4))] md:peer-data-[variant=inset]:m-2 md:peer-data-[state=collapsed]:peer-data-[variant=inset]:ml-2 md:peer-data-[variant=inset]:ml-0 md:peer-data-[variant=inset]:rounded-xl md:peer-data-[variant=inset]:shadow",
         className,
       )}

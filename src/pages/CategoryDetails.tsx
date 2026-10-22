@@ -21,10 +21,12 @@ import { usePlayer } from "@/context/PlayerContext";
 import { Button } from "@/components/ui/button";
 import { Play, Loader2 } from "lucide-react";
 import { usePodcast } from "@/context/PodcastContext";
+import { useUser } from "@/context/UserContext";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { usePlaylist } from "@/context/PlaylistContext";
 import PlaylistCard from "@/components/playlists/PlaylistCard";
 import ResumePlayButton from "@/components/player/ResumePlayButton";
+import { useInfiniteScroll } from "@/hooks/use-infinite-scroll";
 
 const PODCASTS_PER_PAGE = 20;
 
@@ -33,6 +35,7 @@ const CategoryPage = () => {
   const categoryName = decodeURIComponent(encodedCategoryName || "");
   const { isExpanded, play } = usePlayer();
   const { fetchPodcasts } = usePodcast();
+  const { loading: userLoading } = useUser();
   const { playlists: allPlaylists, getPodcastsForPlaylist } = usePlaylist();
 
   const [sortOrder, setSortOrder] = React.useState("newest");
@@ -42,12 +45,13 @@ const CategoryPage = () => {
   const [isLoading, setIsLoading] = React.useState(false);
   const [hasMore, setHasMore] = React.useState(true);
 
-  // Reset offset and fetch when category changes
+  // Reset offset and fetch when category or user changes
   React.useEffect(() => {
+    if (userLoading) return;
     setOffset(0);
     setHasMore(true);
     fetchCategoryPodcasts(0);
-  }, [categoryName]);
+  }, [categoryName, userLoading]);
 
   const fetchCategoryPodcasts = async (offsetToFetch: number) => {
     setIsLoading(true);
@@ -78,6 +82,11 @@ const CategoryPage = () => {
       fetchCategoryPodcasts(newOffset);
     }
   };
+
+  // Same as the catalogue rows on the home page: reaching the button loads the
+  // next page, and the button stays clickable on purpose.
+  const loadMoreRef = React.useRef<HTMLDivElement>(null);
+  useInfiniteScroll(loadMoreRef, handleLoadMore, hasMore && !isLoading);
 
   const podcastsInCategory = React.useMemo(() => {
     let result = [...podcasts];
@@ -203,7 +212,7 @@ const CategoryPage = () => {
                     </div>
                     
                     {hasMore && (
-                      <div className="mt-8 flex justify-center">
+                      <div ref={loadMoreRef} className="mt-8 flex justify-center">
                         <Button
                           onClick={handleLoadMore}
                           disabled={isLoading}

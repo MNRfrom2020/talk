@@ -1,0 +1,5 @@
+project_id = "talk"
+
+[edge_runtime]
+enabled = true
+policy = "per_worker"

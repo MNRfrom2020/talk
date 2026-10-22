@@ -59,8 +59,10 @@ export default function EntityForm({ entity, type, onClose }: EntityFormProps) {
     const result = await saveAction(values as any);
     setIsSubmitting(false);
 
-    if (result.errors) {
+    if (result.errors || result.message?.includes("Error")) {
       toast({ variant: "destructive", title: "Save failed", description: result.message || "Could not save." });
+      // Leave the dialog open and keep what was typed — reloading here used to
+      // throw away the form on a failed save.
       return;
     }
 

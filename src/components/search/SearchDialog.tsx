@@ -97,13 +97,13 @@ const SearchResultItem = ({
       transition={{ duration: 0.2 }}
       className="group flex items-center gap-4 rounded-md p-2 transition-colors hover:bg-secondary"
     >
-      <img
-        src={podcast.coverArt}
-        alt={podcast.title}
-        width={56}
-        height={56}
-        className="h-14 w-14 rounded-md object-cover"
-      />
+      <PodcastCover
+              alt={podcast.title}
+              podcast={podcast}
+              className="h-14 w-14 rounded-md object-cover"
+              width={56}
+              height={56}
+            />
       <div className="flex-1 overflow-hidden">
         <h3 className="truncate font-semibold">{podcast.title}</h3>
         <p className="truncate text-sm text-muted-foreground">
@@ -317,3 +317,4 @@ export function SearchDialog({ children }: { children: ReactNode }) {
     </Dialog>
   );
 }
+import PodcastCover from "@/components/podcasts/PodcastCover";

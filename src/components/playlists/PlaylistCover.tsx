@@ -4,6 +4,7 @@
 import { ListMusic } from "lucide-react";
 
 import type { Playlist, Podcast } from "@/lib/types";
+import PodcastCover from "@/components/podcasts/PodcastCover";
 
 interface PlaylistCoverProps {
   playlist: Playlist;
@@ -39,12 +40,11 @@ export default function PlaylistCover({ playlist, podcasts }: PlaylistCoverProps
   if (podcasts.length > 0) {
     // 3a. Less than 4 podcasts: show first podcast's cover
     if (podcasts.length < 4) {
-      const coverArt = podcasts[0].coverArt;
       const coverArtHint = podcasts[0].coverArtHint;
       return (
         <div className="h-full w-full">
-          <img
-            src={coverArt}
+          <PodcastCover
+            podcast={podcasts[0]}
             alt={playlist.name}
             className="w-full h-full object-cover rounded-md object-cover"
             data-ai-hint={coverArtHint}
@@ -58,8 +58,8 @@ export default function PlaylistCover({ playlist, podcasts }: PlaylistCoverProps
       <div className="grid h-full w-full grid-cols-2 grid-rows-2 gap-0 overflow-hidden rounded-md">
         {podcasts.slice(0, 4).map((p, index) => (
           <div key={`${p.id}-${index}`} className="relative h-full w-full">
-            <img
-              src={p.coverArt}
+            <PodcastCover
+              podcast={p}
               alt={p.title}
               className="w-full h-full object-cover object-cover"
             />

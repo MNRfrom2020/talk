@@ -4,7 +4,7 @@ import { useSearchParams } from "react-router-dom";
 import { getPaginatedPlaylists, getPodcasts } from "@admin/lib/data";
 import { PlaylistsDataTable } from "@admin/components/admin/playlists/DataTable";
 import { columns } from "@admin/components/admin/playlists/columns";
-import { Playlist, Podcast } from "@admin/lib/types";
+import type { Playlist, Podcast } from "@admin/lib/types";
 
 const ITEMS_PER_PAGE = 12;
 

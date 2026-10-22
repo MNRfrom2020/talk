@@ -1,10 +1,8 @@
 
 
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useNavigate } from "react-router-dom";
 import { useForm } from "react-hook-form";
 import * as z from "zod";
-import { useUser } from "@/context/UserContext";
 import { Button } from "@/components/ui/button";
 import {
   Form,
@@ -22,7 +20,6 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { useToast } from "@/hooks/use-toast";
 import { Loader2, Music } from "lucide-react";
 import * as React from "react";
 import { startMnrIdLogin } from "@/lib/mnr-auth";
@@ -34,9 +31,6 @@ const formSchema = z.object({
 });
 
 export default function LoginPage() {
-  const { loginUser } = useUser();
-  const navigate = useNavigate();
-  const { toast } = useToast();
   const [isClient, setIsClient] = React.useState(false);
 
   React.useEffect(() => {
@@ -51,21 +45,11 @@ export default function LoginPage() {
     },
   });
 
-  async function onSubmit(values: z.infer<typeof formSchema>) {
-    try {
-      await loginUser(values.identifier, values.password);
-      toast({
-        title: "লগইন সফল হয়েছে",
-        description: "আপনাকে হোমপেজে নিয়ে যাওয়া হচ্ছে...",
-      });
-      navigate("/");
-    } catch (error: any) {
-      toast({
-        variant: "destructive",
-        title: "লগইন ব্যর্থ হয়েছে",
-        description: error.message || "একটি অপ্রত্যাশিত ত্রুটি ঘটেছে।",
-      });
-    }
+  async function onSubmit(_values: z.infer<typeof formSchema>) {
+    // Password login was removed with the PHP backend, but this form still
+    // accepted a username/password and then reported success without ever
+    // signing anyone in. Send people to the working flow instead.
+    startMnrIdLogin();
   }
 
   return (
@@ -85,7 +69,7 @@ export default function LoginPage() {
           <Button
             type="button"
             className="mb-4 w-full justify-start gap-3 bg-primary hover:bg-primary/90"
-            onClick={startMnrIdLogin}
+            onClick={() => { startMnrIdLogin(); }}
           >
             <span className="flex h-5 w-5 items-center justify-center rounded-full overflow-hidden">
               <img src="/mnr.svg" alt="MNR" className="h-full w-full object-contain" />

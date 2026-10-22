@@ -1,14 +1,12 @@
 
 
-import { Link } from "react-router-dom";
-import { User, Shuffle, Info } from "lucide-react";
+import { Link, useLocation } from "react-router-dom";
+import { User, Download, Info } from "lucide-react";
 import { Button } from "../ui/button";
 import { useUser } from "@/context/UserContext";
 import { Avatar, AvatarFallback, AvatarImage } from "../ui/avatar";
 import { cn } from "@/lib/utils";
-import { usePlayer } from "@/context/PlayerContext";
 import { DisclaimerDialog } from "./DisclaimerDialog";
-import { usePodcast } from "@/context/PodcastContext";
 import { LoginOptionsDialog } from "../auth/LoginOptionsDialog";
 
 function UserAvatar({ className }: { className?: string }) {
@@ -23,8 +21,7 @@ function UserAvatar({ className }: { className?: string }) {
 
 export default function MobileHeader() {
   const { user } = useUser();
-  const { playRandom } = usePlayer();
-  const { podcasts } = usePodcast();
+  const location = useLocation();
 
   const profileButtonContent = (
      <Button variant="ghost" size="icon" className="rounded-full">
@@ -41,7 +38,16 @@ export default function MobileHeader() {
   );
 
   return (
-    <div className="fixed left-0 right-0 top-0 z-40 p-2 md:hidden">
+    <div
+      className="fixed left-0 right-0 top-0 z-40 p-2 md:hidden"
+      // Clears the notch and the status bar. Without this the first row of
+      // buttons sits under the island on a newer iPhone and cannot be tapped.
+      style={{
+        paddingTop: "calc(var(--safe-area-top) + 0.5rem)",
+        paddingLeft: "calc(var(--safe-area-left) + 0.5rem)",
+        paddingRight: "calc(var(--safe-area-right) + 0.5rem)",
+      }}
+    >
       <header className="flex items-center justify-between rounded-full bg-secondary px-2 py-1">
         <Link to="/"
           className="flex items-center gap-2 rounded-full bg-transparent px-3 py-2"
@@ -75,15 +81,22 @@ export default function MobileHeader() {
               </Button>
             </DisclaimerDialog>
             <span className="text-muted-foreground">।</span>
-           <Button
-            variant="ghost"
-            size="icon"
-            className="rounded-full"
-            onClick={() => playRandom(podcasts)}
-          >
-            <Shuffle className="h-5 w-5" />
-            <span className="sr-only">Surprise Me</span>
-          </Button>
+           {/* Surprise Me lost this slot to Downloads, which had no way in at
+               all. The bottom bar has no room for a sixth item, and it is the
+               only place a phone user can reach their downloads. */}
+           <Link
+             to="/downloads"
+             aria-current={location.pathname === "/downloads" ? "page" : undefined}
+           >
+             <Button
+              variant="ghost"
+              size="icon"
+              className="rounded-full"
+            >
+              <Download className="h-5 w-5" />
+              <span className="sr-only">Downloads</span>
+            </Button>
+          </Link>
           <span className="text-muted-foreground">।</span>
            {user.isLoggedIn ? (
               <Link to="/profile" >

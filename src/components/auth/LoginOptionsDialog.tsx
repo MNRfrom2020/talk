@@ -18,7 +18,7 @@ export function LoginOptionsDialog({ children }: { children: React.ReactNode }) 
 
   const handleMnrIdLogin = () => {
     setOpen(false);
-    startMnrIdLogin();
+    void startMnrIdLogin();
   };
 
   return (

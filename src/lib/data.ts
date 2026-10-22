@@ -1,35 +1,44 @@
+import { supabase } from "./supabase";
 import { apiClient } from "./api-client";
 import type { Podcast, Playlist, User } from "./types";
 import { startOfDay, subDays, formatISO } from "date-fns";
 
-export async function getPodcastCount() {
-  const stats = await apiClient.get("stats.php", { action: "counts" }).catch(() => ({}));
-  return stats.podcasts ?? 0;
-}
-
-export async function getUserCount() {
-  const stats = await apiClient.get("stats.php", { action: "counts" }).catch(() => ({}));
-  return stats.users ?? 0;
-}
-
-export async function getPlaylistCount() {
-    const stats = await apiClient.get("stats.php", { action: "counts" }).catch(() => ({}));
-    return stats.playlists ?? 0;
-}
+/** The alternate-mirror columns are text[] over PostgREST; tolerate anything. */
+const asSourceList = (value: unknown): string[] => {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map((entry) => (typeof entry === "string" ? entry.trim() : ""))
+    .filter((entry) => entry.length > 0);
+};
 
 export async function getPodcasts(): Promise<Podcast[]> {
   try {
-    const data = await apiClient.get("podcasts.php", { action: "list" });
-    
-    // Map snake_case to camelCase
-    return data.map((item: any) => ({
-      id: item.id,
+    const { data, error } = await supabase
+      .from("podcasts")
+      .select(
+        `
+        id, title, cover_art, cover_art_hint, audio_url, duration,
+        audio_sources, cover_art_sources, created_at,
+        podcast_artists(artists(uuid, name)),
+        podcast_categories(categories(uuid, name))
+      `
+      )
+      .order("created_at", { ascending: false })
+      .limit(1000);
+
+    if (error) throw error;
+
+    return (data || []).map((item: any) => ({
+      id: String(item.id),
       title: item.title,
-      artist: item.artist,
-      categories: item.categories,
-      coverArt: item.cover_art,
-      coverArtHint: item.cover_art_hint,
-      audioUrl: item.audio_url,
+      artist: (item.podcast_artists ?? []).map((pa: any) => pa.artists?.name).filter(Boolean),
+      categories: (item.podcast_categories ?? []).map((pc: any) => pc.categories?.name).filter(Boolean),
+      coverArt: item.cover_art ?? "",
+      coverArtHint: item.cover_art_hint ?? "",
+      audioUrl: item.audio_url ?? "",
+      duration: typeof item.duration === "number" ? item.duration : null,
+      audioSources: asSourceList(item.audio_sources),
+      coverArtSources: asSourceList(item.cover_art_sources),
       created_at: item.created_at,
     }));
   } catch (error) {
@@ -126,21 +135,37 @@ export async function getPaginatedPodcasts(page: number, limit: number) {
   const offset = (page - 1) * limit;
 
   try {
-    const data = await apiClient.get("podcasts.php", { action: "list", limit, offset });
-    const stats = await apiClient.get("stats.php", { action: "counts" });
-    
-    const typedData = data.map((item: any) => ({
-      id: item.id,
+    const { data, count, error } = await supabase
+      .from("podcasts")
+      .select(
+        `
+        id, title, cover_art, cover_art_hint, audio_url, duration,
+        audio_sources, cover_art_sources, created_at,
+        podcast_artists(artists(uuid, name)),
+        podcast_categories(categories(uuid, name))
+      `,
+        { count: "exact" }
+      )
+      .order("created_at", { ascending: false })
+      .range(offset, offset + limit - 1);
+
+    if (error) throw error;
+
+    const typedData = (data || []).map((item: any) => ({
+      id: String(item.id),
       title: item.title,
-      artist: item.artist,
-      categories: item.categories,
-      coverArt: item.cover_art,
-      coverArtHint: item.cover_art_hint,
-      audioUrl: item.audio_url,
+      artist: (item.podcast_artists ?? []).map((pa: any) => pa.artists?.name).filter(Boolean),
+      categories: (item.podcast_categories ?? []).map((pc: any) => pc.categories?.name).filter(Boolean),
+      coverArt: item.cover_art ?? "",
+      coverArtHint: item.cover_art_hint ?? "",
+      audioUrl: item.audio_url ?? "",
+      duration: typeof item.duration === "number" ? item.duration : null,
+      audioSources: asSourceList(item.audio_sources),
+      coverArtSources: asSourceList(item.cover_art_sources),
       created_at: item.created_at,
     }));
-    
-    return { podcasts: typedData, count: stats.podcasts ?? 0 };
+
+    return { podcasts: typedData, count: count ?? 0 };
   } catch (error) {
     console.error("Error fetching paginated podcasts:", error);
     return { podcasts: [], count: 0 };

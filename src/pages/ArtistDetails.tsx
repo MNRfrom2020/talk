@@ -21,10 +21,12 @@ import { usePlayer } from "@/context/PlayerContext";
 import { Button } from "@/components/ui/button";
 import { Play, Loader2 } from "lucide-react";
 import { usePodcast } from "@/context/PodcastContext";
+import { useUser } from "@/context/UserContext";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { usePlaylist } from "@/context/PlaylistContext";
 import PlaylistCard from "@/components/playlists/PlaylistCard";
 import ResumePlayButton from "@/components/player/ResumePlayButton";
+import { useInfiniteScroll } from "@/hooks/use-infinite-scroll";
 
 const PODCASTS_PER_PAGE = 20;
 
@@ -33,6 +35,7 @@ const ArtistPage = () => {
   const artistName = decodeURIComponent(encodedArtistName || "");
   const { isExpanded, play } = usePlayer();
   const { fetchPodcasts } = usePodcast();
+  const { loading: userLoading } = useUser();
   const { playlists: allPlaylists, getPodcastsForPlaylist } = usePlaylist();
 
   const [sortOrder, setSortOrder] = React.useState("newest");
@@ -42,12 +45,13 @@ const ArtistPage = () => {
   const [isLoading, setIsLoading] = React.useState(false);
   const [hasMore, setHasMore] = React.useState(true);
 
-  // Reset offset and fetch when artist changes
+  // Reset offset and fetch when artist or user changes
   React.useEffect(() => {
+    if (userLoading) return;
     setOffset(0);
     setHasMore(true);
     fetchArtistPodcasts(0);
-  }, [artistName]);
+  }, [artistName, userLoading]);
 
   const fetchArtistPodcasts = async (offsetToFetch: number) => {
     setIsLoading(true);
@@ -78,6 +82,12 @@ const ArtistPage = () => {
       fetchArtistPodcasts(newOffset);
     }
   };
+
+  // The button doubles as the scroll trigger: reaching it loads the next page,
+  // the same as the catalogue rows on the home page. It stays clickable so the
+  // next page can still be asked for deliberately.
+  const loadMoreRef = React.useRef<HTMLDivElement>(null);
+  useInfiniteScroll(loadMoreRef, handleLoadMore, hasMore && !isLoading);
 
   const podcastsByArtist = React.useMemo(() => {
     let result = [...podcasts];
@@ -201,7 +211,7 @@ const ArtistPage = () => {
                     </div>
                     
                     {hasMore && (
-                      <div className="mt-8 flex justify-center">
+                      <div ref={loadMoreRef} className="mt-8 flex justify-center">
                         <Button
                           onClick={handleLoadMore}
                           disabled={isLoading}

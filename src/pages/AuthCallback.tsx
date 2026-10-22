@@ -35,10 +35,12 @@ export default function AuthCallback() {
 
       try {
         const mnrUser = await exchangeCodeForUser(code, state);
-        
-        // 🚀 Login immediately, sync happens in background
-        loginWithMnrId(mnrUser);
-        
+
+        // Await this: the home page used to paint as "Guest" because the
+        // login (and its favourites fetch) was still in flight, and a
+        // rejection became an unhandled promise rejection.
+        await loginWithMnrId(mnrUser);
+
         navigate("/", { replace: true });
       } catch (err: any) {
         console.error("MNR ID callback error:", err);

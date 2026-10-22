@@ -10,6 +10,7 @@ import {
   User,
   Info,
   MicVocal,
+  Download,
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import {
@@ -46,7 +47,7 @@ function UserAvatar({ className }: { className?: string }) {
 export default function AppSidebar() {
   const { pathname } = useLocation();
   const { user } = useUser();
-  const { playRandom } = usePlayer();
+  const { playRandom, currentTrack } = usePlayer();
   const { podcasts } = usePodcast();
   const isProfilePage = pathname === "/profile";
 
@@ -145,10 +146,29 @@ export default function AppSidebar() {
                 Your Library
               </Link></SidebarMenuButton>
             </SidebarMenuItem>
+            {/* Downloads used to be reachable only by typing the URL or by the
+                offline redirect. There is no room for it on the phone's bottom
+                bar, and the header traded away Surprise Me for it. */}
+            <SidebarMenuItem>
+              <SidebarMenuButton asChild isActive={pathname === "/downloads"}>
+                <Link to="/downloads">
+                  <Download />
+                  Downloads
+                </Link>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
           </SidebarMenu>
         </SidebarGroup>
       </SidebarContent>
-      <SidebarFooter>
+      {/* The player is fixed to the bottom of the window, so the footer needs
+          to reserve that height or the profile row ends up behind it. Only the
+          footer moves: the menu above keeps its space. */}
+      <SidebarFooter
+        className={cn(
+          "transition-[padding] duration-300",
+          currentTrack && "pb-24",
+        )}
+      >
         <SidebarGroup>
           <DisclaimerDialog>
             <Button

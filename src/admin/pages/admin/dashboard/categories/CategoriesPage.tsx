@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import EntityManager from "@admin/components/admin/taxonomy/EntityManager";
 import { getCategories } from "@admin/lib/data";
-import { Category } from "@admin/lib/types";
+import type { Category } from "@admin/lib/types";
 
 export default function CategoriesPage() {
   const [categories, setCategories] = useState<Category[]>([]);

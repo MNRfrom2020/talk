@@ -9,7 +9,16 @@ import { SearchDialog } from "../search/SearchDialog";
 export default function BottomNavBar() {
   const { pathname } = useLocation();
   return (
-    <div className="fixed bottom-0 left-0 right-0 z-50 grid h-16 grid-cols-5 border-t border-border/50 bg-card/80 backdrop-blur-sm md:hidden">
+    <div className="fixed bottom-0 left-0 right-0 z-50 grid grid-cols-5 border-t border-border/50 bg-card/80 backdrop-blur-sm md:hidden"
+    // Grows by the home-indicator inset instead of being a fixed 64px, so the
+    // icons clear the bar on every iPhone while staying 64px on a desktop
+    // browser and Android where the inset is zero.
+    style={{
+      height: "var(--bottom-nav-height)",
+      paddingBottom: "var(--safe-area-bottom)",
+      paddingLeft: "var(--safe-area-left)",
+      paddingRight: "var(--safe-area-right)",
+    }}>
       <NavItem
         href="/"
         label="Home"

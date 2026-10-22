@@ -4,6 +4,7 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import type { Podcast } from "@/lib/types";
 import { Button } from "@/components/ui/button";
 import PodcastCard from "./PodcastCard";
+import PodcastRow, { ROW_ITEM } from "./PodcastRow";
 import { Loader2 } from "lucide-react";
 import { usePodcast } from "@/context/PodcastContext";
 
@@ -25,51 +26,109 @@ const Loader = () => (
   </div>
 );
 
+/**
+ * A row scrolls, so its first page has to cover more than the width on screen
+ * or the very first swipe lands on nothing. Twelve is a screen and a half on a
+ * phone and two on a laptop; the rest arrives as the listener reaches the end.
+ */
+const ROW_FIRST_PAGE = 12;
+const ROW_PAGE = 10;
+
 export default function CategorySection({
   title,
   podcasts: initialPodcasts, // Optional initial list for "Recently Added"
   type = "category",
   name,
+  isFirstOnPage,
+  layout = "grid",
 }: {
   title: string;
   podcasts?: Podcast[];
   type?: "category" | "artist" | "recent" | "quran";
   name?: string;
+  /** The first section on the page; its leading cover is the LCP. */
+  isFirstOnPage?: boolean;
+  /**
+   * "row" is the scrolling, arrow-driven presentation used on the home page;
+   * "grid" keeps the inline "See all" expansion for the pages that are a list
+   * first and a browse second, where a reader is scanning for one row.
+   */
+  layout?: "grid" | "row";
 }) {
   const { fetchPodcasts } = usePodcast();
   const [itemsPerRow, setItemsPerRow] = useState(getItemsPerRow());
+  const isFirstVisibleCard = isFirstOnPage === true;
   const [podcasts, setPodcasts] = useState<Podcast[]>(initialPodcasts || []);
   const [isExpanded, setIsExpanded] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [hasMore, setHasMore] = useState(true);
   const loaderRef = useRef<HTMLDivElement>(null);
+  // True when the parent supplies the list, so this section never queries by
+  // its own title.
+  const provided = type === "recent" || initialPodcasts !== undefined;
+  // Snapshot of the prop for the mount-only effect below.
+  const initialPropRef = useRef<Podcast[]>(initialPodcasts || []);
+
+  // The caller fills `initialPodcasts` in asynchronously (e.g. "For You"),
+  // so mirror it whenever the prop changes. Without this the section kept
+  // its own empty copy and rendered nothing.
+  const incomingKey = initialPodcasts?.map((p) => p.id).join(",") ?? "";
+  useEffect(() => {
+    if (!initialPodcasts || initialPodcasts.length === 0) return;
+    setPodcasts((prev) => {
+      // Don't clobber a longer list built by "See all" / infinite scroll.
+      if (prev.length > initialPodcasts.length) return prev;
+      return initialPodcasts;
+    });
+  }, [incomingKey]);
 
   const loadData = useCallback(async (isInitial = false) => {
     if (isLoading || (!hasMore && !isInitial)) return;
     
     setIsLoading(true);
-    const limit = isInitial ? itemsPerRow : itemsPerRow * 4;
+    const limit =
+      layout === "row"
+        ? isInitial
+          ? ROW_FIRST_PAGE
+          : ROW_PAGE
+        : isInitial
+          ? itemsPerRow
+          : itemsPerRow * 4;
     const offset = isInitial ? 0 : podcasts.length;
 
-    let params: any = { action: "list", limit, offset };
+    const params: any = { action: "list", limit, offset };
     if (type === "category" || type === "quran") params.category = name || title;
     if (type === "artist") params.artist = name || title;
 
-    const newItems = await fetchPodcasts(params);
-    
+    const newItems = await fetchPodcasts(params).catch((err) => {
+      // A failed load must not leave the spinner up forever.
+      console.error(`Could not load "${title}":`, err);
+      return null;
+    });
+    setIsLoading(false);
+
+    if (newItems === null) {
+      // Treat a failure as "no more" rather than pretending the section is
+      // complete, and never append to a list we could not refresh.
+      setHasMore(false);
+      return;
+    }
+
     if (isInitial) {
         setPodcasts(newItems);
     } else {
-        setPodcasts(prev => [...prev, ...newItems]);
+      setPodcasts(prev => [...prev, ...newItems]);
     }
 
     setHasMore(newItems.length >= limit);
-    setIsLoading(false);
-  }, [isLoading, hasMore, itemsPerRow, type, name, title, podcasts.length, fetchPodcasts]);
+  }, [isLoading, hasMore, itemsPerRow, layout, type, name, title, podcasts.length, fetchPodcasts]);
 
   useEffect(() => {
-    // Only fetch if we don't have initial podcasts or if it's a specific category/artist
-    if (!initialPodcasts || initialPodcasts.length === 0) {
+    // Only fetch when this section owns its data. `type="recent"` and the
+    // "For You" placeholder are fed from props, so they must not query a
+    // category that does not exist.
+    if (type === "recent" || provided) return;
+    if (initialPropRef.current.length === 0) {
         loadData(true);
     }
   }, []);
@@ -95,8 +154,18 @@ export default function CategorySection({
 
   const displayedPodcasts = isExpanded ? podcasts : podcasts.slice(0, itemsPerRow);
 
+  /**
+   * The row's paging callback. Guarded here as well as in the row's own effect,
+   * because the sentinel can be reached by a drag that outruns the observer's
+   * teardown between two renders.
+   */
+  const loadMore = useCallback(() => {
+    if (isLoading || !hasMore) return;
+    void loadData();
+  }, [isLoading, hasMore, loadData]);
+
   useEffect(() => {
-    if (!isExpanded || !hasMore) return;
+    if (layout === "row" || !isExpanded || !hasMore) return;
 
     const observer = new IntersectionObserver(
       (entries) => {
@@ -117,9 +186,37 @@ export default function CategorySection({
         observer.unobserve(currentLoaderRef);
       }
     };
-  }, [isExpanded, hasMore, isLoading, loadData]);
+  }, [isExpanded, hasMore, isLoading, layout, loadData]);
 
   if (podcasts.length === 0 && !isLoading) return null;
+
+  if (layout === "row") {
+    // The whole list is rendered, not a screenful: the row scrolls, so
+    // truncating it to the visible width would end the row where it began.
+    // Covers beyond the edge are `loading="lazy"`, so they cost no request
+    // until they are actually dragged into view.
+    return (
+      <PodcastRow
+        title={title}
+        onLoadMore={loadMore}
+        hasMore={hasMore}
+        loading={isLoading}
+      >
+        {podcasts.map((podcast, cardIndex) => (
+          <div key={`${title}-${podcast.id}`} className={ROW_ITEM}>
+            <PodcastCard
+              // Only the very first card on the page gets priority: enough to
+              // get the largest contentful paint moving early without making
+              // every image compete for the connection.
+              priority={isFirstVisibleCard && cardIndex === 0}
+              podcast={podcast}
+              playlist={podcasts}
+            />
+          </div>
+        ))}
+      </PodcastRow>
+    );
+  }
 
   return (
     <section>
@@ -138,9 +235,13 @@ export default function CategorySection({
           ) : null}
       </div>
       <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 sm:gap-6 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6">
-        {displayedPodcasts.map((podcast) => (
+        {displayedPodcasts.map((podcast, cardIndex) => (
           <PodcastCard
             key={`${title}-${podcast.id}`}
+            // Only the very first card on the page gets priority: enough to
+            // get the largest contentful paint moving early without making
+            // every image compete for the connection.
+            priority={isFirstVisibleCard && cardIndex === 0}
             podcast={podcast}
             playlist={podcasts}
           />

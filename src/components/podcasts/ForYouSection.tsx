@@ -2,8 +2,10 @@
 import { useEffect, useState, useMemo } from "react";
 import { usePlayer } from "@/context/PlayerContext";
 import { usePodcast } from "@/context/PodcastContext";
+import { cn } from "@/lib/utils";
 import type { Podcast } from "@/lib/types";
 import CategorySection from "./CategorySection";
+import { ROW_ITEM } from "./PodcastRow";
 
 export default function ForYouSection() {
   const { history } = usePlayer();
@@ -81,14 +83,38 @@ export default function ForYouSection() {
     loadSuggestions();
   }, [topInterests, history, fetchPodcasts]);
 
-  if (history.length === 0 || (suggestions.length === 0 && !isLoading)) {
+  // Keep rendering while loading, otherwise the first paint happens before
+  // setIsLoading(true) has taken effect and the section unmounts itself —
+  // taking the in-flight fetch with it.
+  if (history.length === 0) {
     return null;
   }
 
+  if (suggestions.length === 0) {
+    return isLoading ? <ForYouSkeleton /> : null;
+  }
+
   return (
-    <CategorySection 
-      title="For You" 
-      podcasts={suggestions} 
+    <CategorySection
+      title="For You"
+      podcasts={suggestions}
+      layout="row"
     />
   );
 }
+
+const ForYouSkeleton = () => (
+  <section>
+    <div className="mb-4 flex items-center justify-between">
+      <h2 className="font-headline text-2xl font-bold tracking-tight">For You</h2>
+    </div>
+    <div className="no-scrollbar -mx-4 snap-x snap-proximity flex gap-4 overflow-x-auto px-4 pb-2 sm:-mx-6 sm:gap-6 sm:px-6 lg:-mx-8 lg:px-8">
+      {Array.from({ length: 8 }).map((_, index) => (
+        <div key={index} className={cn(ROW_ITEM, "space-y-2 shrink-0")}>
+          <div className="aspect-square w-full animate-pulse rounded-md bg-muted" />
+          <div className="h-4 w-3/4 animate-pulse rounded bg-muted" />
+        </div>
+      ))}
+    </div>
+  </section>
+);

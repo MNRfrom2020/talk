@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import EntityManager from "@admin/components/admin/taxonomy/EntityManager";
 import { getArtists } from "@admin/lib/data";
-import { Artist } from "@admin/lib/types";
+import type { Artist } from "@admin/lib/types";
 
 export default function ArtistsPage() {
   const [artists, setArtists] = useState<Artist[]>([]);
