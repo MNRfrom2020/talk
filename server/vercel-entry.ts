@@ -5,7 +5,7 @@
  * by vercel.json. This file only adapts Vercel's Node (req, res) pair to the
  * Web Fetch handler in functions/auth/index.ts. It contains no business logic.
  *
- * Build it with `npm run build:api` to produce api/index.cjs.
+ * Build it with `npm run build:api` to produce api/index.js.
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { handleRequest } from "../functions/auth/index";

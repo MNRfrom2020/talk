@@ -1,6 +1,6 @@
 /**
  * Bundles server/vercel-entry.ts into a single self-contained CommonJS file at
- * api/index.cjs for the Vercel Node.js runtime.
+ * api/index.js for the Vercel Node.js runtime.
  *
  * Why: the handler in functions/auth/index.ts uses extensionless relative TS
  * imports. Vercel compiles api/*.ts without resolving those imports, and the
@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const outfile = resolve(root, "api/index.cjs");
+const outfile = resolve(root, "api/index.js");
 
 await mkdir(dirname(outfile), { recursive: true });
 
