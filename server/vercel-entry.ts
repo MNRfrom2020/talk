@@ -1,9 +1,11 @@
 /**
- * Vercel Node.js serverless function entry point.
+ * Source for the Vercel Node.js serverless function.
  *
  * All /api/* requests (and the legacy /auth/callback path) are rewritten here
  * by vercel.json. This file only adapts Vercel's Node (req, res) pair to the
  * Web Fetch handler in functions/auth/index.ts. It contains no business logic.
+ *
+ * Build it with `npm run build:api` to produce api/index.cjs.
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { handleRequest } from "../functions/auth/index";
