@@ -23,6 +23,7 @@ const GUEST_FAVORITES_PLAYLIST_ID = "favorites-guest";
 
 interface PlaylistContextType {
   playlists: Playlist[];
+  isLoading: boolean;
   createPlaylist: (name: string, podcastIds?: string[], cover?: string | null) => void;
   updatePlaylist: (playlistId: string, data: { name?: string, cover?: string | null }) => Promise<void>;
   deletePlaylist: (playlistId: string) => void;
@@ -60,6 +61,7 @@ export const PlaylistProvider = ({
   children: React.ReactNode;
 }) => {
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
   const { user, loading: userLoading } = useUser();
   const [FAVORITES_PLAYLIST_ID, setFavoritesPlaylistId] = useState<string | undefined>();
 
@@ -70,6 +72,7 @@ export const PlaylistProvider = ({
         if (favId) setFavoritesPlaylistId(favId);
       };
 
+      setIsLoading(true);
       try {
         const predefinedPlaylistsDb = await apiClient.get('playlists.php', { action: 'list' });
 
@@ -156,6 +159,8 @@ export const PlaylistProvider = ({
           setPlaylists(offlineCache);
           if (favPlaylist) setFavoritesPlaylistId(favPlaylist.id);
         }
+      } finally {
+        setIsLoading(false);
       }
     };
 
@@ -391,6 +396,7 @@ export const PlaylistProvider = ({
 
   const value = {
     playlists,
+    isLoading,
     createPlaylist,
     updatePlaylist,
     deletePlaylist,

@@ -43,6 +43,7 @@ import { CreatePlaylistDialog } from "@/components/playlists/CreatePlaylistDialo
 import { usePlaylist } from "@/context/PlaylistContext";
 import { cn } from "@/lib/utils";
 import { useUser } from "@/context/UserContext";
+import SearchResultsSkeleton from "@/components/skeletons/SearchResultsSkeleton";
 
 const SearchResultItem = ({
   podcast,
@@ -213,7 +214,7 @@ export function SearchDialog({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<Podcast[]>([]);
-  const { podcasts } = usePodcast();
+  const { podcasts, isLoading: podcastsLoading } = usePodcast();
   const { play } = usePlayer();
 
   useEffect(() => {
@@ -291,6 +292,8 @@ export function SearchDialog({ children }: { children: ReactNode }) {
           <div className="p-4">
             {searchQuery.length <= 2 ? (
               <Placeholder />
+            ) : podcastsLoading ? (
+              <SearchResultsSkeleton />
             ) : searchResults.length > 0 ? (
               <ul className="space-y-2">
                 <AnimatePresence>

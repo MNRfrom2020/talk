@@ -7,6 +7,8 @@ import PlaylistCard from "../playlists/PlaylistCard";
 import PodcastRow, { ROW_ITEM } from "./PodcastRow";
 import CategorySection from "./CategorySection";
 import ForYouSection from "./ForYouSection";
+import HorizontalSectionSkeleton from "@/components/skeletons/HorizontalSectionSkeleton";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Loader2 } from "lucide-react";
 
 // Only the first few sections render initially. Ten sections at six cards each
@@ -47,8 +49,8 @@ export default function PodcastLibrary({
 }: {
   showTitle?: boolean;
 }) {
-  const { podcasts, metadata } = usePodcast();
-  const { playlists } = usePlaylist();
+  const { podcasts, metadata, isLoading: podcastsLoading } = usePodcast();
+  const { playlists, isLoading: playlistsLoading } = usePlaylist();
   const [visibleSections, setVisibleSections] = useState(
     INITIAL_VISIBLE_SECTIONS,
   );
@@ -128,11 +130,21 @@ export default function PodcastLibrary({
   }, [hasMoreSections, isSectionLoading, loadMoreSections]);
 
 
-  if (!isClient) {
+  // Initial load shows skeletons for every fixed default section. Once the
+  // requests settle (success or failure), data decides which sections stay.
+  if (!isClient || podcastsLoading || playlistsLoading) {
     return (
       <main className={cn("p-4 sm:p-6 lg:p-8", "pb-24 md:pb-8")}>
         <hr className="h-20 border-transparent md:hidden" />
-        <Loader />
+        <div className="space-y-8">
+          {showTitle && (
+            <Skeleton className="mb-6 h-9 w-48" aria-hidden="true" />
+          )}
+          <HorizontalSectionSkeleton title="Recently Added" kind="podcast" />
+          <HorizontalSectionSkeleton title="Playlists" kind="playlist" />
+          <HorizontalSectionSkeleton title="Quran" kind="podcast" />
+        </div>
+        <hr className="h-10 border-transparent md:hidden" />
       </main>
     );
   }

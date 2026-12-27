@@ -11,7 +11,7 @@ import { cn } from "@/lib/utils";
 import { usePlayer } from "@/context/PlayerContext";
 import { useEffect, useState } from "react";
 import { apiClient } from "@/lib/api-client";
-import { Loader2 } from "lucide-react";
+import TileGridSkeleton from "@/components/skeletons/TileGridSkeleton";
 
 const ArtistsPage = () => {
   const { isExpanded } = usePlayer();
@@ -53,9 +53,7 @@ const ArtistsPage = () => {
                   </h1>
                   
                   {isLoading ? (
-                    <div className="flex h-48 items-center justify-center">
-                      <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
-                    </div>
+                    <TileGridSkeleton count={12} className="gap-4" />
                   ) : artists.length > 0 ? (
                     <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
                       {artists.map((artist) => (

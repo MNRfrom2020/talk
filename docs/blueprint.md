@@ -1,4 +1,4 @@
-# **App Name**: PodLink
+# **App Name**: Talk / Astory
 
 ## Core Features:
 

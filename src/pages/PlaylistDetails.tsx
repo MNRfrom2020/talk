@@ -43,6 +43,8 @@ import { usePodcast } from "@/context/PodcastContext";
 import { usePlaylist } from "@/context/PlaylistContext";
 import { apiClient } from "@/lib/api-client";
 import PlaylistAudioGrid from "@/components/playlists/PlaylistAudioGrid";
+import PodcastGridSkeleton from "@/components/skeletons/PodcastGridSkeleton";
+import PlaylistDetailsSkeleton from "@/components/skeletons/PlaylistDetailsSkeleton";
 
 const PODCASTS_PER_PAGE = 20;
 
@@ -75,7 +77,7 @@ const PlaylistPage = () => {
   const [searchTerm, setSearchTerm] = React.useState("");
   const [podcasts, setPodcasts] = React.useState<any[]>([]);
   const [offset, setOffset] = React.useState(0);
-  const [isLoading, setIsLoading] = React.useState(false);
+  const [isLoading, setIsLoading] = React.useState(true);
   const [hasMore, setHasMore] = React.useState(true);
   const [downloadState, setDownloadState] = React.useState<
     "idle" | "downloading" | "downloaded"
@@ -148,6 +150,7 @@ const PlaylistPage = () => {
     if (idsArray.length === 0) {
       setPodcasts([]);
       setHasMore(false);
+      setIsLoading(false);
       return;
     }
 
@@ -429,9 +432,10 @@ const PlaylistPage = () => {
           <MobileHeader />
           <div className="flex flex-1 overflow-hidden">
             <AppSidebar />
-            <SidebarInset className="flex flex-1 flex-col items-center justify-center">
-              <Loader2 className="h-10 w-10 animate-spin text-primary" />
-              <p className="mt-4 text-muted-foreground">Loading playlist data...</p>
+            <SidebarInset className="flex flex-1 flex-col">
+              <ScrollArea className="h-full">
+                <PlaylistDetailsSkeleton />
+              </ScrollArea>
             </SidebarInset>
           </div>
           <BottomNavBar />
@@ -557,7 +561,9 @@ const PlaylistPage = () => {
                     </Select>
                   </div>
                 </div>
-                {podcastsInPlaylist.length > 0 ? (
+                {isLoading && podcasts.length === 0 ? (
+                  <PodcastGridSkeleton count={12} className="pb-4 md:pb-8" />
+                ) : podcastsInPlaylist.length > 0 ? (
                   <>
                     {sortOrder === "custom" && !isPredefined ? (
                       <PlaylistAudioGrid
