@@ -52,6 +52,7 @@ export type Admin = {
   avatar?: string;
   password?: string;
   role: "superadmin" | "admin" | "editor" | "Super Admin" | "Super User" | string;
+  adminRole?: string | null;
   created_at?: string;
   id?: string;
 };

@@ -214,6 +214,14 @@ const PodcastCover = ({
     allowsCors(current) &&
     !current.startsWith("data:");
 
+  // React 18.3 does not know the camelCase `fetchPriority` prop and warns about
+  // it. A lowercase `fetchpriority` attribute is passed through to the DOM
+  // without a warning, but the React 18 types only declare the camelCase form,
+  // so the lowercase attribute is spread through a plain string map.
+  const fetchPriorityAttr: Record<string, string> = {
+    fetchpriority: priority ? "high" : "auto",
+  };
+
   if (!current) {
     return (
       <img
@@ -223,6 +231,7 @@ const PodcastCover = ({
         width={width}
         height={height}
         data-ai-hint={dataAiHint}
+        {...fetchPriorityAttr}
       />
     );
   }
@@ -245,7 +254,7 @@ const PodcastCover = ({
       // painted. Lazy-loading it competes with the code that renders the page,
       // so it is fetched eagerly and the browser is told it matters most.
       loading={priority ? "eager" : "lazy"}
-      fetchPriority={priority ? "high" : "auto"}
+      {...fetchPriorityAttr}
       decoding={priority ? "sync" : "async"}
       onError={() => {
         // A CORS failure always gets exactly one opaque retry of the very same

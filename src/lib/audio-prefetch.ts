@@ -4,7 +4,7 @@
  * Two techniques, because one is not enough:
  *
  *  - Hosts that send `Access-Control-Allow-Origin` (GitHub raw, jsDelivr, our
- *    own Supabase storage) are prefetched with a bounded `Range` request. Only
+ *    own object storage) are prefetched with a bounded `Range` request. Only
  *    the first slice is read, so this costs a couple of hundred kilobytes
  *    rather than the whole 30 MB episode.
  *
@@ -41,7 +41,6 @@ export const isCrossOriginReadable = (url: string): boolean => {
   return (
     host.endsWith("githubusercontent.com") ||
     host.endsWith("jsdelivr.net") ||
-    host.endsWith("supabase.co") ||
     host.includes(".r2.") ||
     host.includes("cloudflarestorage.com")
   );

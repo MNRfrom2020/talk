@@ -1,65 +1,9 @@
-import { supabase } from "@/lib/supabase";
 import { z } from "zod";
-import dayjs from "dayjs";
-import utc from "dayjs/plugin/utc";
-import timezone from "dayjs/plugin/timezone";
+import { adminApiFetch } from "./api";
 
-dayjs.extend(utc);
-dayjs.extend(timezone);
-
-const getBstDate = () => {
-  return dayjs().tz("Asia/Dhaka").toDate();
-};
-
-/**
- * PostgREST reports a row that RLS filtered out as a *successful* response
- * with an empty result — `error` is null and nothing was written. Checking
- * only `error` therefore makes a blocked write look successful, so every
- * write asserts that the expected number of rows actually changed.
- */
-async function applyWrite<T extends { data: unknown; error: unknown }>(
-  operation: PromiseLike<T>,
-  { expect = 1, label }: { expect?: number; label: string },
-): Promise<number> {
-  const { data, error } = await operation;
-  if (error) throw error;
-  const rows = (data ?? []) as unknown[];
-  if (rows.length < expect) {
-    throw new Error(`${label} — Database Error: 0 rows changed.`);
-  }
-  return rows.length;
-}
-
-/**
- * Deletes the rows matching `column = value` and reports how many went.
- *
- * Two things this has to get right:
- *
- *  - `returning` names a column the table actually has. The join tables
- *    (podcast_artists, podcast_categories) are keyed by their two foreign
- *    keys and have no `id`, so asking for "id" made every artist or category
- *    edit fail with "column ... .id does not exist".
- *  - Removing nothing is not an error. An episode whose artists were already
- *    cleared, or one being assigned artists for the first time, legitimately
- *    deletes zero rows. Treating that as a failure reported a database problem
- *    where none existed.
- *
- * A hard delete that silently affects nothing is still worth reporting, which
- * is why `expectAtLeastOne` exists for the caller that needs it.
- */
-async function applyDelete(
-  table: string,
-  column: string,
-  value: string,
-  returning: string,
-): Promise<number> {
-  const { data, error } = await supabase
-    .from(table)
-    .delete()
-    .eq(column, value)
-    .select(returning);
-  if (error) throw error;
-  return (data ?? []).length;
+function errorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  return String(error);
 }
 
 // Podcast Actions
@@ -101,47 +45,25 @@ export async function createPodcast(
   const data = validatedFields.data;
 
   try {
-    const { data: newPodcast, error: insertError } = await supabase
-      .from("podcasts")
-      .insert({
+    await adminApiFetch("/api/admin/podcasts", {
+      method: "POST",
+      body: JSON.stringify({
         title: data.title,
+        artist_uuids: data.artist_uuids,
+        category_uuids: data.category_uuids,
         cover_art: data.cover_art,
         cover_art_hint: data.cover_art_hint || null,
         audio_url: data.audio_url,
         audio_sources: data.audio_sources ?? [],
         cover_art_sources: data.cover_art_sources ?? [],
-        created_at: data.created_at ? new Date(data.created_at).toISOString() : getBstDate().toISOString(),
-      })
-      .select("id")
-      .single();
-
-    if (insertError) throw insertError;
-    const podcastId = newPodcast.id;
-
-    if (data.artist_uuids?.length) {
-      const artistRows = data.artist_uuids.map((artist_uuid) => ({
-        podcast_id: podcastId,
-        artist_uuid,
-      }));
-      const { error: artistError } = await supabase
-        .from("podcast_artists")
-        .insert(artistRows);
-      if (artistError) throw artistError;
-    }
-
-    if (data.category_uuids?.length) {
-      const categoryRows = data.category_uuids.map((category_uuid) => ({
-        podcast_id: podcastId,
-        category_uuid,
-      }));
-      const { error: categoryError } = await supabase
-        .from("podcast_categories")
-        .insert(categoryRows);
-      if (categoryError) throw categoryError;
-    }
-  } catch (error: any) {
+        ...(data.created_at
+          ? { created_at: new Date(data.created_at).toISOString() }
+          : {}),
+      }),
+    });
+  } catch (error) {
     return {
-      message: `Database Error: Failed to Create Podcast. ${error.message}`,
+      message: `Database Error: Failed to Create Podcast. ${errorMessage(error)}`,
     };
   }
 
@@ -162,67 +84,39 @@ export async function updatePodcast(
   }
 
   const data = validatedFields.data;
-  const podcastData: Record<string, any> = {};
+  const payload: Record<string, unknown> = {};
 
-  if (data.title) podcastData.title = data.title;
-  if (data.cover_art) podcastData.cover_art = data.cover_art;
-  if (data.cover_art_hint !== undefined) podcastData.cover_art_hint = data.cover_art_hint || null;
-  if (data.audio_url) podcastData.audio_url = data.audio_url;
+  if (data.title) payload.title = data.title;
+  if (data.cover_art) payload.cover_art = data.cover_art;
+  if (data.cover_art_hint !== undefined) {
+    payload.cover_art_hint = data.cover_art_hint || null;
+  }
+  if (data.audio_url) payload.audio_url = data.audio_url;
   // An empty array is meaningful here: it clears the mirrors the admin removed.
-  if (data.audio_sources !== undefined) podcastData.audio_sources = data.audio_sources;
-  if (data.cover_art_sources !== undefined) podcastData.cover_art_sources = data.cover_art_sources;
-  if (data.created_at) podcastData.created_at = new Date(data.created_at).toISOString();
+  if (data.audio_sources !== undefined) payload.audio_sources = data.audio_sources;
+  if (data.cover_art_sources !== undefined) {
+    payload.cover_art_sources = data.cover_art_sources;
+  }
+  if (data.artist_uuids !== undefined) payload.artist_uuids = data.artist_uuids;
+  if (data.category_uuids !== undefined) {
+    payload.category_uuids = data.category_uuids;
+  }
+  if (data.created_at) {
+    payload.created_at = new Date(data.created_at).toISOString();
+  }
+
+  if (Object.keys(payload).length === 0) {
+    return { message: "Successfully updated podcast." };
+  }
 
   try {
-    if (Object.keys(podcastData).length > 0) {
-      await applyWrite(
-        supabase
-          .from("podcasts")
-          .update(podcastData)
-          .eq("id", id)
-          .select("id"),
-        { label: "Failed to update podcast" },
-      );
-    }
-
-    if (data.artist_uuids !== undefined) {
-      await applyDelete("podcast_artists", "podcast_id", id, "podcast_id");
-      if (data.artist_uuids.length > 0) {
-        const artistRows = data.artist_uuids.map((artist_uuid) => ({
-          podcast_id: id,
-          artist_uuid,
-        }));
-        // RLS reports a blocked insert as success with no rows returned, so
-        // the row count is what proves the artists were actually linked.
-        await applyWrite(
-          supabase
-            .from("podcast_artists")
-            .insert(artistRows)
-            .select("podcast_id"),
-          { expect: artistRows.length, label: "Failed to link artists" },
-        );
-      }
-    }
-
-    if (data.category_uuids !== undefined) {
-      await applyDelete("podcast_categories", "podcast_id", id, "podcast_id");
-      if (data.category_uuids.length > 0) {
-        const categoryRows = data.category_uuids.map((category_uuid) => ({
-          podcast_id: id,
-          category_uuid,
-        }));
-        await applyWrite(
-          supabase
-            .from("podcast_categories")
-            .insert(categoryRows)
-            .select("podcast_id"),
-          { expect: categoryRows.length, label: "Failed to link categories" },
-        );
-      }
-    }
-  } catch (error: any) {
+    await adminApiFetch(`/api/admin/podcasts/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    });
+  } catch (error) {
     return {
-      message: `Database Error: Failed to Update Podcast. ${error.message}`,
+      message: `Database Error: Failed to Update Podcast. ${errorMessage(error)}`,
     };
   }
 
@@ -231,19 +125,13 @@ export async function updatePodcast(
 
 export async function deletePodcast(id: string) {
   try {
-    await applyWrite(
-      supabase.from("podcasts").delete().eq("id", id).select("id"),
-      { label: "Failed to delete podcast" },
-    );
-    // Drop the join rows too, otherwise the deleted podcast keeps inflating
-    // "N linked audio(s)" and leaves orphans behind.
-    await supabase.from("podcast_artists").delete().eq("podcast_id", id);
-    await supabase.from("podcast_categories").delete().eq("podcast_id", id);
-    await supabase.from("admin_playlist_items").delete().eq("podcast_id", id);
+    await adminApiFetch(`/api/admin/podcasts/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
     return { message: "Deleted Podcast." };
-  } catch (error: any) {
+  } catch (error) {
     return {
-      message: `Database Error: Failed to Delete Podcast. ${error.message}`,
+      message: `Database Error: Failed to Delete Podcast. ${errorMessage(error)}`,
     };
   }
 }
@@ -278,56 +166,31 @@ export async function savePlaylist(
   }
 
   const { id, ...data } = validatedFields.data;
+  const payload: Record<string, unknown> = {
+    name: data.name,
+    description: data.description || "",
+    cover_art: data.cover_art || null,
+  };
+  if (data.podcast_ids !== undefined) payload.podcast_ids = data.podcast_ids;
+  if (data.created_at) {
+    payload.created_at = new Date(data.created_at).toISOString();
+  }
 
   try {
-    let playlistId = id;
-
-    if (playlistId) {
-      await applyWrite(
-        supabase
-          .from("playlists")
-          .update({
-            name: data.name,
-            description: data.description || "",
-            cover_art: data.cover_art || null,
-            ...(data.created_at ? { created_at: new Date(data.created_at).toISOString() } : {}),
-          })
-          .eq("id", playlistId)
-          .select("id"),
-        { label: "Failed to update playlist" },
-      );
+    if (id) {
+      await adminApiFetch(`/api/admin/playlists/${encodeURIComponent(id)}`, {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      });
     } else {
-      const { data: newPlaylist, error: insertError } = await supabase
-        .from("playlists")
-        .insert({
-          name: data.name,
-          description: data.description || "",
-          cover_art: data.cover_art || null,
-          created_at: data.created_at ? new Date(data.created_at).toISOString() : getBstDate().toISOString(),
-        })
-        .select("id")
-        .single();
-      if (insertError) throw insertError;
-      playlistId = newPlaylist.id;
+      await adminApiFetch("/api/admin/playlists", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
     }
-
-    if (data.podcast_ids !== undefined && playlistId) {
-      await supabase.from("admin_playlist_items").delete().eq("playlist_id", playlistId);
-      if (data.podcast_ids.length > 0) {
-        const itemRows = data.podcast_ids.map((podcast_id, index) => ({
-          playlist_id: playlistId,
-          podcast_id,
-          sort_order: index + 1,
-        }));
-        const { error: itemError } = await supabase
-          .from("admin_playlist_items")
-          .insert(itemRows);
-        if (itemError) throw itemError;
-      }
-    }
-  } catch (error: any) {
+  } catch (error) {
     return {
-      message: `Database Error: Failed to ${id ? "Update" : "Create"} Playlist. ${error.message}`,
+      message: `Database Error: Failed to ${id ? "Update" : "Create"} Playlist. ${errorMessage(error)}`,
     };
   }
 
@@ -336,35 +199,28 @@ export async function savePlaylist(
 
 export async function reorderPlaylist(playlistId: string, podcastIds: string[]) {
   try {
-    await supabase.from("admin_playlist_items").delete().eq("playlist_id", playlistId);
-    if (podcastIds.length > 0) {
-      const itemRows = podcastIds.map((podcast_id, index) => ({
-        playlist_id: playlistId,
-        podcast_id,
-        sort_order: index + 1,
-      }));
-      await applyWrite(
-        supabase.from("admin_playlist_items").insert(itemRows).select("id"),
-        { expect: itemRows.length, label: "Failed to reorder playlist" },
-      );
-    }
+    await adminApiFetch(
+      `/api/admin/playlists/${encodeURIComponent(playlistId)}/reorder`,
+      {
+        method: "PUT",
+        body: JSON.stringify({ podcast_ids: podcastIds }),
+      },
+    );
     return { message: "Playlist reordered successfully." };
-  } catch (error: any) {
-    throw new Error(`Failed to reorder playlist: ${error.message}`);
+  } catch (error) {
+    throw new Error(`Failed to reorder playlist: ${errorMessage(error)}`);
   }
 }
 
 export async function deletePlaylist(id: string) {
   try {
-    await applyWrite(
-      supabase.from("playlists").delete().eq("id", id).select("id"),
-      { label: "Failed to delete playlist" },
-    );
-    await supabase.from("admin_playlist_items").delete().eq("playlist_id", id);
+    await adminApiFetch(`/api/admin/playlists/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
     return { message: "Deleted Playlist." };
-  } catch (error: any) {
+  } catch (error) {
     return {
-      message: `Database Error: Failed to Delete Playlist. ${error.message}`,
+      message: `Database Error: Failed to Delete Playlist. ${errorMessage(error)}`,
     };
   }
 }
@@ -394,39 +250,30 @@ export async function saveArtist(values: ArtistFormValues): Promise<ArtistState>
   }
 
   const { uuid, ...data } = validatedFields.data;
+  const payload: Record<string, unknown> = {
+    name: data.name,
+    description: data.description || "",
+    image_url: data.image_url || null,
+  };
+  if (data.created_at) {
+    payload.created_at = new Date(data.created_at).toISOString();
+  }
 
   try {
     if (uuid) {
-      await applyWrite(
-        supabase
-          .from("artists")
-          .update({
-            name: data.name,
-            description: data.description || "",
-            image_url: data.image_url || null,
-            ...(data.created_at ? { created_at: new Date(data.created_at).toISOString() } : {}),
-          })
-          .eq("uuid", uuid)
-          .select("uuid"),
-        { label: "Failed to save artist" },
-      );
+      await adminApiFetch(`/api/admin/artists/${encodeURIComponent(uuid)}`, {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      });
     } else {
-      await applyWrite(
-        supabase
-          .from("artists")
-          .insert({
-            name: data.name,
-            description: data.description || "",
-            image_url: data.image_url || null,
-            created_at: data.created_at ? new Date(data.created_at).toISOString() : getBstDate().toISOString(),
-          })
-          .select("uuid"),
-        { label: "Failed to save artist" },
-      );
+      await adminApiFetch("/api/admin/artists", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
     }
-  } catch (error: any) {
+  } catch (error) {
     return {
-      message: `Database Error: Failed to save artist. ${error.message}`,
+      message: `Database Error: Failed to save artist. ${errorMessage(error)}`,
     };
   }
 
@@ -435,16 +282,13 @@ export async function saveArtist(values: ArtistFormValues): Promise<ArtistState>
 
 export async function deleteArtist(uuid: string) {
   try {
-    await applyWrite(
-      supabase.from("artists").delete().eq("uuid", uuid).select("uuid"),
-      { label: "Failed to delete artist" },
-    );
-    // Remove the join rows as well so "N linked audio(s)" stays truthful.
-    await supabase.from("podcast_artists").delete().eq("artist_uuid", uuid);
+    await adminApiFetch(`/api/admin/artists/${encodeURIComponent(uuid)}`, {
+      method: "DELETE",
+    });
     return { message: "Deleted Artist." };
-  } catch (error: any) {
+  } catch (error) {
     return {
-      message: `Database Error: Failed to Delete Artist. ${error.message}`,
+      message: `Database Error: Failed to Delete Artist. ${errorMessage(error)}`,
     };
   }
 }
@@ -474,39 +318,30 @@ export async function saveCategory(values: CategoryFormValues): Promise<Category
   }
 
   const { uuid, ...data } = validatedFields.data;
+  const payload: Record<string, unknown> = {
+    name: data.name,
+    description: data.description || "",
+    image_url: data.image_url || null,
+  };
+  if (data.created_at) {
+    payload.created_at = new Date(data.created_at).toISOString();
+  }
 
   try {
     if (uuid) {
-      await applyWrite(
-        supabase
-          .from("categories")
-          .update({
-            name: data.name,
-            description: data.description || "",
-            image_url: data.image_url || null,
-            ...(data.created_at ? { created_at: new Date(data.created_at).toISOString() } : {}),
-          })
-          .eq("uuid", uuid)
-          .select("uuid"),
-        { label: "Failed to save category" },
-      );
+      await adminApiFetch(`/api/admin/categories/${encodeURIComponent(uuid)}`, {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      });
     } else {
-      await applyWrite(
-        supabase
-          .from("categories")
-          .insert({
-            name: data.name,
-            description: data.description || "",
-            image_url: data.image_url || null,
-            created_at: data.created_at ? new Date(data.created_at).toISOString() : getBstDate().toISOString(),
-          })
-          .select("uuid"),
-        { label: "Failed to save category" },
-      );
+      await adminApiFetch("/api/admin/categories", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
     }
-  } catch (error: any) {
+  } catch (error) {
     return {
-      message: `Database Error: Failed to save category. ${error.message}`,
+      message: `Database Error: Failed to save category. ${errorMessage(error)}`,
     };
   }
 
@@ -515,15 +350,13 @@ export async function saveCategory(values: CategoryFormValues): Promise<Category
 
 export async function deleteCategory(uuid: string) {
   try {
-    await applyWrite(
-      supabase.from("categories").delete().eq("uuid", uuid).select("uuid"),
-      { label: "Failed to delete category" },
-    );
-    await supabase.from("podcast_categories").delete().eq("category_uuid", uuid);
+    await adminApiFetch(`/api/admin/categories/${encodeURIComponent(uuid)}`, {
+      method: "DELETE",
+    });
     return { message: "Deleted Category." };
-  } catch (error: any) {
+  } catch (error) {
     return {
-      message: `Database Error: Failed to Delete Category. ${error.message}`,
+      message: `Database Error: Failed to Delete Category. ${errorMessage(error)}`,
     };
   }
 }

@@ -13,17 +13,14 @@ const DRIVE_FILE_NAME = "mnr-talk-backup.json";
 const BACKUP_SETTINGS_KEY = "mnr_google_drive_backup_settings";
 const SESSION_ACCESS_TOKEN_KEY = "mnr_google_drive_access_token";
 const SESSION_ACCESS_TOKEN_EXPIRY_KEY = "mnr_google_drive_access_token_expiry";
-const MNR_OAUTH_STATE_KEY = "mnr_oauth_state";
-
-// Nothing here identifies a person. `user_profile` holds the MNR ID name,
-// email and role, and it is base64 — not encryption — so keeping it out of
-// the backup keeps personal data out of Google Drive. The OAuth state is
-// excluded too: restoring a stale one would break the next login's CSRF
-// check.
-const EXCLUDED_LOCAL_STORAGE_KEYS = new Set([
-  BACKUP_SETTINGS_KEY,
-  "user_profile",
-  MNR_OAUTH_STATE_KEY,
+// Explicit allowlist of app-owned, non-sensitive localStorage keys.
+// Session and auth keys (sb-*, __Host-*, tokens), backup settings and guest
+// profiles are never backed up or restored.
+const SAFE_LOCAL_STORAGE_KEYS = new Set([
+  "podcast_history",
+  "podcast_playlists_guest",
+  "listening_log",
+  "app_theme",
 ]);
 
 export type AutoBackupFrequency = "off" | "daily" | "weekly";
@@ -307,7 +304,7 @@ const getBackupPayload = async (): Promise<BackupPayload> => {
       continue;
     }
 
-    if (EXCLUDED_LOCAL_STORAGE_KEYS.has(key)) {
+    if (!SAFE_LOCAL_STORAGE_KEYS.has(key)) {
       continue;
     }
 
@@ -350,11 +347,11 @@ const replaceLocalAppData = async (payload: BackupPayload) => {
   // tampered backup file must not be able to plant a profile (or an admin
   // role) on this device.
   for (const key of Object.keys(localStorage)) {
-    if (EXCLUDED_LOCAL_STORAGE_KEYS.has(key)) continue;
+    if (!SAFE_LOCAL_STORAGE_KEYS.has(key)) continue;
     localStorage.removeItem(key);
   }
   for (const [key, value] of Object.entries(incomingLocalStorage)) {
-    if (EXCLUDED_LOCAL_STORAGE_KEYS.has(key)) continue;
+    if (!SAFE_LOCAL_STORAGE_KEYS.has(key)) continue;
     if (typeof value !== "string") continue;
     localStorage.setItem(key, value);
   }

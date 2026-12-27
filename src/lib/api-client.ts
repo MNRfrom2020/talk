@@ -1,43 +1,14 @@
 /**
  * src/lib/api-client.ts
  *
- * Supabase-powered API client.
- * Replaces the old PHP backend with direct Supabase queries.
+ * Public catalogue API client. Reads come from /api/public/* on the app
+ * server; user data lives locally (IndexedDB) plus the Google Drive backup.
  */
 
-import { supabase } from "./supabase";
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-// ─── Helper: build podcast select string with joins ───
-const PODCAST_SELECT = `
-  id,
-  title,
-  cover_art,
-  cover_art_hint,
-  audio_url,
-  audio_sources,
-  cover_art_sources,
-  duration,
-  created_at,
-  podcast_artists!inner(artists(name)),
-  podcast_categories!inner(categories(name))
-`;
-
-const PLAYLIST_SELECT = `
-  id,
-  name,
-  description,
-  cover_art,
-  created_at,
-  admin_playlist_items(podcast_id, sort_order)
-`;
-
-
-// ─── Helpers: map raw Supabase rows to frontend shape ───
-/**
- * The alternate-source columns are text[], which PostgREST hands over as an
- * array. Anything unexpected (null, a bare string from a bad row) collapses to
- * an empty list so the rest of the app never has to check.
- */
+// ─── Helpers ───
 function normaliseSourceList(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   return value
@@ -45,39 +16,102 @@ function normaliseSourceList(value: unknown): string[] {
     .filter((entry) => entry.length > 0);
 }
 
+export type ApiQueryParams = Record<string, string | number | undefined | null>;
+
+export async function publicApiGet<T = any>(
+  path: string,
+  params: ApiQueryParams = {},
+): Promise<T> {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null || value === "") continue;
+    search.set(key, String(value));
+  }
+  const query = search.toString();
+  const response = await fetch(query ? `${path}?${query}` : path, {
+    credentials: "same-origin",
+  });
+
+  if (!response.ok) {
+    let code = `http_${response.status}`;
+    try {
+      const body = await response.json();
+      if (body && typeof body.error === "string") code = body.error;
+    } catch {
+      // Keep the status-based code.
+    }
+    throw new Error(`Public API request failed: ${code}`);
+  }
+
+  return (await response.json()) as T;
+}
+
+function listItems<T = any>(data: any, key: string): T[] {
+  if (Array.isArray(data)) return data as T[];
+  if (data && Array.isArray(data[key])) return data[key] as T[];
+  return [];
+}
+
+function listCount(data: any, fallback: number): number {
+  if (data && typeof data.count === "number" && Number.isFinite(data.count)) {
+    return data.count;
+  }
+  return fallback;
+}
+
 function mapPodcastRow(row: any) {
+  const artist = Array.isArray(row.artist)
+    ? row.artist.filter((entry: unknown) => typeof entry === "string")
+    : [];
+  const categories = Array.isArray(row.categories)
+    ? row.categories.filter((entry: unknown) => typeof entry === "string")
+    : [];
+  const coverArt = row.coverArt ?? row.cover_art ?? "";
+  const coverArtHint = row.coverArtHint ?? row.cover_art_hint ?? "";
+  const audioUrl = row.audioUrl ?? row.audio_url ?? "";
+  const audioSources = normaliseSourceList(row.audioSources ?? row.audio_sources);
+  const coverArtSources = normaliseSourceList(
+    row.coverArtSources ?? row.cover_art_sources,
+  );
+
   return {
-    id: String(row.id),
-    title: row.title,
-    cover_art: row.cover_art,
-    cover_art_hint: row.cover_art_hint,
-    audio_url: row.audio_url,
-    audio_sources: normaliseSourceList(row.audio_sources),
-    cover_art_sources: normaliseSourceList(row.cover_art_sources),
+    id: String(row.id ?? ""),
+    title: row.title ?? "",
+    cover_art: coverArt,
+    cover_art_hint: coverArtHint,
+    audio_url: audioUrl,
+    audio_sources: audioSources,
+    cover_art_sources: coverArtSources,
     duration: typeof row.duration === "number" ? row.duration : null,
-    created_at: row.created_at,
-    artist: (row.podcast_artists ?? [])
-      .map((pa: any) => pa.artists?.name)
-      .filter(Boolean),
-    categories: (row.podcast_categories ?? [])
-      .map((pc: any) => pc.categories?.name)
-      .filter(Boolean),
+    created_at: row.created_at ?? "",
+    artist,
+    categories,
+    // Camel-case aliases used by the UI.
+    coverArt,
+    coverArtHint,
+    audioUrl,
+    audioSources,
+    coverArtSources,
   };
 }
 
 function mapPlaylistRow(row: any, isPredefined = true) {
-  const podcastIds = (isPredefined ? row.admin_playlist_items : row.playlist_items ?? [])
-    .sort((a: any, b: any) => (a.sort_order ?? 0) - (b.sort_order ?? 0))
-    .map((item: any) => String(item.podcast_id));
+  const podcastIds = Array.isArray(row.podcast_ids)
+    ? row.podcast_ids.map(String)
+    : Array.isArray(row.podcastIds)
+      ? row.podcastIds.map(String)
+      : [];
+  const coverArt = row.coverArt ?? row.cover_art ?? null;
+  const createdAt = row.createdAt ?? row.created_at ?? "";
 
   return {
-    id: String(row.id),
-    name: row.name,
+    id: String(row.id ?? ""),
+    name: row.name ?? "",
     description: row.description ?? null,
-    cover_art: row.cover_art ?? null,
-    coverArt: row.cover_art ?? null,
-    created_at: row.created_at,
-    createdAt: row.created_at,
+    cover_art: coverArt,
+    coverArt,
+    created_at: createdAt,
+    createdAt,
     podcast_ids: podcastIds,
     podcastIds,
     is_predefined: isPredefined,
@@ -86,10 +120,19 @@ function mapPlaylistRow(row: any, isPredefined = true) {
   };
 }
 
+function mapTaxonomyRow(row: any) {
+  return {
+    uuid: String(row.uuid ?? ""),
+    name: row.name ?? "",
+    description: row.description ?? "",
+    image_url: row.image_url ?? null,
+  };
+}
+
 // ─── Main API Client ───
 export const apiClient = {
   // ═══════════════════════════════════════════════════════
-  // GET handler — routes endpoint+params to Supabase
+  // GET handler — routes endpoint+params to /api/public/*
   // ═══════════════════════════════════════════════════════
   async get(endpoint: string, params: Record<string, any> = {}): Promise<any> {
     const action = params.action ?? "list";
@@ -143,10 +186,6 @@ export const apiClient = {
 
     // ── user_auth.php ──
     if (endpoint === "user_auth.php") {
-      // There is no user table behind this any more. Echoing the arguments
-      // back looked like a successful profile fetch, and callers spread the
-      // result over their user object — which is how names and avatars were
-      // silently overwritten with undefined.
       return null;
     }
 
@@ -155,171 +194,100 @@ export const apiClient = {
   },
 
   // ═══════════════════════════════════════════════════════
-  // NOTE: the PHP-era POST dispatcher and its stubs were removed. They
-  // reported success without writing anything, so a caller would believe it
-  // had synced to a server. All user data is local (IndexedDB) plus the
-  // Google Drive backup.
-
-  // ═══════════════════════════════════════════════════════
   // Private: Podcasts
   // ═══════════════════════════════════════════════════════
   async _podcastsList(params: Record<string, any>) {
-    const limit = Number(params.limit) || 2000;
-    const offset = Number(params.offset) || 0;
+    const limit = Math.min(Math.max(Number(params.limit) || 2000, 1), 2000);
+    const offset = Math.max(Number(params.offset) || 0, 0);
+    const requestedIds: string[] | null = params.podcast_ids
+      ? String(params.podcast_ids)
+          .split(",")
+          .map((entry) => entry.trim())
+          .filter(Boolean)
+      : null;
 
-    let query = supabase
-      .from("podcasts")
-      .select(PODCAST_SELECT)
-      .order("created_at", { ascending: false })
-      .range(offset, offset + limit - 1);
+    const rawPlaylistId = params.playlist_id
+      ? String(params.playlist_id).trim()
+      : "";
 
-    // Hide future (scheduled/unpublished) podcasts for everyone
-    query = query.lte("created_at", new Date().toISOString());
-
-    // Category filter — resolve category name → UUIDs → podcast IDs
-    if (params.category) {
-      const { data: catRows } = await supabase
-        .from("categories")
-        .select("uuid")
-        .eq("name", params.category);
-
-      const catUuids = (catRows ?? []).map((c: any) => c.uuid);
-      if (catUuids.length === 0) return [];
-
-      const { data: pcRows } = await supabase
-        .from("podcast_categories")
-        .select("podcast_id")
-        .in("category_uuid", catUuids);
-
-      const podcastIds = (pcRows ?? []).map((r: any) => r.podcast_id);
-      if (podcastIds.length === 0) return [];
-
-      query = query.in("id", podcastIds);
-    }
-
-    // Artist filter — resolve artist name → UUIDs → podcast IDs
-    if (params.artist) {
-      const { data: artRows } = await supabase
-        .from("artists")
-        .select("uuid")
-        .eq("name", params.artist);
-
-      const artUuids = (artRows ?? []).map((a: any) => a.uuid);
-      if (artUuids.length === 0) return [];
-
-      const { data: paRows } = await supabase
-        .from("podcast_artists")
-        .select("podcast_id")
-        .in("artist_uuid", artUuids);
-
-      const podcastIds = (paRows ?? []).map((r: any) => r.podcast_id);
-      if (podcastIds.length === 0) return [];
-
-      query = query.in("id", podcastIds);
-    }
-
-    // Direct podcast_ids filter (comma-separated or array)
-    if (params.podcast_ids) {
-      const ids = String(params.podcast_ids)
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean);
-      if (ids.length > 0) {
-        query = query.in("id", ids);
-      }
-    }
-
-    // Set when a playlist filter is applied, so the curated sort_order can be
-    // restored after the `id IN (...)` filter, which has no order of its own.
-    let playlistOrder: string[] | null = null;
-
-    // Playlist filter
-    if (params.playlist_id) {
-      const playlistId = params.playlist_id;
-      const isUuid =
-        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-          playlistId,
-        );
-
-      if (isUuid) {
-        const { data: adminItems } = await supabase
-          .from("admin_playlist_items")
-          .select("podcast_id, sort_order")
-          .eq("playlist_id", playlistId)
-          .order("sort_order", { ascending: true });
-
-        const ids = (adminItems ?? []).map((i: any) => String(i.podcast_id));
-        playlistOrder = ids;
-        query = query.in("id", ids);
-      } else {
-        // Comma-separated IDs
-        const ids = playlistId.split(",");
-        query = query.in("id", ids);
-      }
-    }
-
-    const { data, error } = await query;
-    if (error) throw error;
-
-    const rows = (data ?? []).map(mapPodcastRow);
-
-    if (playlistOrder) {
-      const rank = new Map(playlistOrder.map((id, index) => [id, index]));
-      rows.sort(
-        (a, b) =>
-          (rank.get(String(a.id)) ?? Number.MAX_SAFE_INTEGER) -
-          (rank.get(String(b.id)) ?? Number.MAX_SAFE_INTEGER),
+    if (rawPlaylistId && UUID_PATTERN.test(rawPlaylistId)) {
+      const playlist = await publicApiGet<any>(
+        `/api/public/playlists/${encodeURIComponent(rawPlaylistId)}`,
       );
+      let podcasts: any[] = Array.isArray(playlist?.podcasts)
+        ? playlist.podcasts
+        : [];
+      if (params.category) {
+        podcasts = podcasts.filter(
+          (item) =>
+            Array.isArray(item.categories) &&
+            item.categories.includes(params.category),
+        );
+      }
+      if (params.artist) {
+        podcasts = podcasts.filter(
+          (item) =>
+            Array.isArray(item.artist) && item.artist.includes(params.artist),
+        );
+      }
+      if (requestedIds && requestedIds.length > 0) {
+        const allowed = new Set(requestedIds);
+        podcasts = podcasts.filter((item) => allowed.has(String(item.id)));
+      }
+      return podcasts.slice(offset, offset + limit).map(mapPodcastRow);
     }
 
-    return rows;
+    // Non-UUID playlist_id is a comma-separated list of podcast IDs.
+    const ids =
+      requestedIds && requestedIds.length > 0
+        ? requestedIds
+        : rawPlaylistId
+          ? rawPlaylistId.split(",").map((entry) => entry.trim()).filter(Boolean)
+          : null;
+
+    const data = await publicApiGet<any>("/api/public/podcasts", {
+      limit,
+      offset,
+      category: params.category,
+      artist: params.artist,
+      podcast_ids: ids && ids.length > 0 ? ids.join(",") : undefined,
+    });
+
+    return listItems(data, "podcasts").map(mapPodcastRow);
   },
 
   async _podcastsGet(params: Record<string, any>) {
-    const { data, error } = await supabase
-      .from("podcasts")
-      .select(PODCAST_SELECT)
-      .eq("id", params.id)
-      .single();
-
-    if (error) throw error;
+    const data = await publicApiGet<any>(
+      `/api/public/podcasts/${encodeURIComponent(String(params.id ?? ""))}`,
+    );
     return mapPodcastRow(data);
   },
 
   async _podcastsMeta(_params?: Record<string, any>) {
-    // Get categories that have at least 1 published podcast
-    let catQuery = supabase
-      .from("categories")
-      .select("name, podcast_categories!inner(podcast_id, podcasts!inner(created_at))");
+    const [catData, artistData] = await Promise.all([
+      publicApiGet<any>("/api/public/categories", { limit: 2000 }),
+      publicApiGet<any>("/api/public/artists", { limit: 2000 }),
+    ]);
 
-    catQuery = catQuery.lte(
-      "podcast_categories.podcasts.created_at",
-      new Date().toISOString(),
-    );
-
-    const { data: catData } = await catQuery;
+    const categoryRows = listItems(catData, "categories");
     const categories = [
       ...new Set(
-        (catData ?? []).map((c: any) => c.name).filter(Boolean),
+        categoryRows
+          .filter((row: any) => (row?.podcast_count ?? 0) > 0)
+          .map((row: any) => row.name)
+          .filter(Boolean),
       ),
-    ].sort();
+    ].sort() as string[];
 
-    // Get artists that have at least 1 published podcast
-    let artistQuery = supabase
-      .from("artists")
-      .select("name, podcast_artists!inner(podcast_id, podcasts!inner(created_at))");
-
-    artistQuery = artistQuery.lte(
-      "podcast_artists.podcasts.created_at",
-      new Date().toISOString(),
-    );
-
-    const { data: artistData } = await artistQuery;
+    const artistRows = listItems(artistData, "artists");
     const allArtists = [
       ...new Set(
-        (artistData ?? []).map((a: any) => a.name).filter(Boolean),
+        artistRows
+          .filter((row: any) => (row?.podcast_count ?? 0) > 0)
+          .map((row: any) => row.name)
+          .filter(Boolean),
       ),
-    ].sort();
+    ].sort() as string[];
 
     const excludeArtists = [
       "Mahmud Huzaifa",
@@ -329,7 +297,7 @@ export const apiClient = {
       "MercifulServant",
     ];
     const artists = allArtists.filter(
-      (a) => !excludeArtists.includes(a.trim()),
+      (artist) => !excludeArtists.includes(artist.trim()),
     );
 
     return { categories, artists };
@@ -339,68 +307,50 @@ export const apiClient = {
   // Private: Categories
   // ═══════════════════════════════════════════════════════
   async _categoriesList() {
-    const { data, error } = await supabase
-      .from("categories")
-      .select("uuid, name, description, image_url")
-      .order("name", { ascending: true });
-
-    if (error) throw error;
-    return data ?? [];
+    const data = await publicApiGet<any>("/api/public/categories", {
+      limit: 2000,
+    });
+    return listItems(data, "categories").map(mapTaxonomyRow);
   },
 
   async _categoriesGet(params: Record<string, any>) {
-    const { data, error } = await supabase
-      .from("categories")
-      .select("uuid, name, description, image_url")
-      .eq("uuid", params.uuid)
-      .single();
-
-    if (error) throw error;
-    return data;
+    const data = await publicApiGet<any>(
+      `/api/public/categories/${encodeURIComponent(String(params.uuid ?? ""))}`,
+    );
+    return mapTaxonomyRow(data);
   },
 
   async _categoriesPodcasts(params: Record<string, any>) {
-    const { data, error } = await supabase
-      .from("podcast_categories")
-      .select(`podcast_id, podcasts(${PODCAST_SELECT})`)
-      .eq("category_uuid", params.uuid);
-
-    if (error) throw error;
-    return (data ?? []).map((row: any) => mapPodcastRow(row.podcasts));
+    const data = await publicApiGet<any>(
+      `/api/public/categories/${encodeURIComponent(String(params.uuid ?? ""))}`,
+    );
+    const podcasts = Array.isArray(data?.podcasts) ? data.podcasts : [];
+    return podcasts.map(mapPodcastRow);
   },
 
   // ═══════════════════════════════════════════════════════
   // Private: Artists
   // ═══════════════════════════════════════════════════════
   async _artistsList() {
-    const { data, error } = await supabase
-      .from("artists")
-      .select("uuid, name, description, image_url")
-      .order("name", { ascending: true });
-
-    if (error) throw error;
-    return data ?? [];
+    const data = await publicApiGet<any>("/api/public/artists", {
+      limit: 2000,
+    });
+    return listItems(data, "artists").map(mapTaxonomyRow);
   },
 
   async _artistsGet(params: Record<string, any>) {
-    const { data, error } = await supabase
-      .from("artists")
-      .select("uuid, name, description, image_url")
-      .eq("uuid", params.uuid)
-      .single();
-
-    if (error) throw error;
-    return data;
+    const data = await publicApiGet<any>(
+      `/api/public/artists/${encodeURIComponent(String(params.uuid ?? ""))}`,
+    );
+    return mapTaxonomyRow(data);
   },
 
   async _artistsPodcasts(params: Record<string, any>) {
-    const { data, error } = await supabase
-      .from("podcast_artists")
-      .select(`podcast_id, podcasts(${PODCAST_SELECT})`)
-      .eq("artist_uuid", params.uuid);
-
-    if (error) throw error;
-    return (data ?? []).map((row: any) => mapPodcastRow(row.podcasts));
+    const data = await publicApiGet<any>(
+      `/api/public/artists/${encodeURIComponent(String(params.uuid ?? ""))}`,
+    );
+    const podcasts = Array.isArray(data?.podcasts) ? data.podcasts : [];
+    return podcasts.map(mapPodcastRow);
   },
 
   // ═══════════════════════════════════════════════════════
@@ -414,36 +364,27 @@ export const apiClient = {
       return [];
     }
 
-    // Admin/predefined playlists
-    const { data, error } = await supabase
-      .from("playlists")
-      .select(PLAYLIST_SELECT)
-      .order("created_at", { ascending: false });
-
-    if (error) throw error;
-    return (data ?? []).map((row) => mapPlaylistRow(row, true));
+    const data = await publicApiGet<any>("/api/public/playlists", {
+      limit: 2000,
+    });
+    return listItems(data, "playlists").map((row: any) =>
+      mapPlaylistRow(row, true),
+    );
   },
 
   async _playlistsGet(params: Record<string, any>) {
-    const { data, error } = await supabase
-      .from("playlists")
-      .select(PLAYLIST_SELECT)
-      .eq("id", params.id)
-      .single();
-
-    if (error) throw error;
+    const data = await publicApiGet<any>(
+      `/api/public/playlists/${encodeURIComponent(String(params.id ?? ""))}`,
+    );
     return mapPlaylistRow(data, true);
   },
 
   async _playlistsPodcasts(params: Record<string, any>) {
-    const { data, error } = await supabase
-      .from("admin_playlist_items")
-      .select(`podcast_id, sort_order, podcasts(${PODCAST_SELECT})`)
-      .eq("playlist_id", params.id)
-      .order("sort_order", { ascending: true });
-
-    if (error) throw error;
-    return (data ?? []).map((row: any) => mapPodcastRow(row.podcasts));
+    const data = await publicApiGet<any>(
+      `/api/public/playlists/${encodeURIComponent(String(params.id ?? ""))}`,
+    );
+    const podcasts = Array.isArray(data?.podcasts) ? data.podcasts : [];
+    return podcasts.map(mapPodcastRow);
   },
 
   // ═══════════════════════════════════════════════════════
@@ -461,14 +402,14 @@ export const apiClient = {
   // Private: Stats
   // ═══════════════════════════════════════════════════════
   async _statsCounts() {
-    const [podcastRes, playlistRes] = await Promise.all([
-      supabase.from("podcasts").select("id", { count: "exact", head: true }),
-      supabase.from("playlists").select("id", { count: "exact", head: true }),
+    const [podcastData, playlistData] = await Promise.all([
+      publicApiGet<any>("/api/public/podcasts", { limit: 1 }),
+      publicApiGet<any>("/api/public/playlists", { limit: 1 }),
     ]);
 
     return {
-      podcasts: podcastRes.count ?? 0,
-      playlists: playlistRes.count ?? 0,
+      podcasts: listCount(podcastData, 0),
+      playlists: listCount(playlistData, 0),
     };
   },
 
@@ -486,23 +427,4 @@ export const apiClient = {
   async _getFavorites(_params?: Record<string, any>) {
     return { playlist_ids: [] };
   },
-
-  // ═══════════════════════════════════════════════════════
-  // Private: Mutations
-  // ═══════════════════════════════════════════════════════
-
-
-
-
-
-
-
-
-
-
-
-
-  // ═══════════════════════════════════════════════════════
-  // Helper: Role verification
-  // ═══════════════════════════════════════════════════════
 };

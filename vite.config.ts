@@ -104,7 +104,12 @@ export default defineConfig(({ mode }) => {
           globIgnores: ["**/sw.js", "**/workbox-*.js"],
           additionalManifestEntries: coreShell,
           maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
-          navigateFallbackDenylist: [/^\/api\//, /^\/rest\//],
+          navigateFallbackDenylist: [
+            /^\/api\//,
+            /^\/rest\//,
+            // The legacy MNR ID callback is handled by the server function.
+            /^\/auth\/callback/,
+          ],
           runtimeCaching: [
             {
               // Only build assets, not every same-origin GET — this used to
@@ -208,16 +213,13 @@ export default defineConfig(({ mode }) => {
   server: {
     port: 9002,
     proxy: {
-      // Proxy all /api requests to local PHP server
+      // The local Neon Functions dev server (npm run dev:functions) listens
+      // on 127.0.0.1:8787. Proxy all /api requests there so /api/public/*,
+      // /api/admin/*, /api/auth/*, and /api/me stay same-origin in the
+      // browser and need no CORS.
       "/api": {
-        target: "http://localhost:8000",
+        target: "http://127.0.0.1:8787",
         changeOrigin: true,
-      },
-      // MNR ID OAuth proxy
-      "/mnr-api": {
-        target: "https://id.mnr.bd",
-        changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/mnr-api/, ""),
       },
     },
   },

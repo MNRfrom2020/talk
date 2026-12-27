@@ -1,5 +1,3 @@
-
-
 import {
   createContext,
   useCallback,
@@ -10,7 +8,7 @@ import {
   useEffect,
 } from "react";
 import type { Podcast } from "@/lib/types";
-import { supabase } from "@/lib/supabase";
+import { apiClient } from "@/lib/api-client";
 import { useUser } from "./UserContext";
 
 interface PodcastMetadata {
@@ -37,21 +35,7 @@ export const usePodcast = () => {
   return context;
 };
 
-// Escape LIKE wildcards so category/artist names match literally in ilike().
-const escapeLikePattern = (value: string) =>
-  value.replace(/[\\%_]/g, (char) => `\\${char}`);
-
-// Map Supabase response to Frontend Podcast type
-const mapPodcast = (item: any): Podcast => {
-  const artists = (item.podcast_artists ?? [])
-    .map((pa: any) => pa.artists?.name)
-    .filter(Boolean);
-
-  const categories = (item.podcast_categories ?? [])
-    .map((pc: any) => pc.categories?.name)
-    .filter(Boolean);
-
-/** Alternate-source arrays arrive as text[] over PostgREST; tolerate anything. */
+/** Alternate-source arrays; tolerate anything unexpected. */
 const toSourceList = (value: unknown): string[] => {
   if (!Array.isArray(value)) return [];
   return value
@@ -59,20 +43,20 @@ const toSourceList = (value: unknown): string[] => {
     .filter((entry) => entry.length > 0);
 };
 
-  return {
-    id: String(item.id),
-    title: item.title,
-    coverArt: item.cover_art ?? item.coverArt ?? "",
-    coverArtHint: item.cover_art_hint ?? item.coverArtHint ?? "",
-    audioUrl: item.audio_url ?? item.audioUrl ?? "",
-    audioSources: toSourceList(item.audio_sources ?? item.audioSources),
-    coverArtSources: toSourceList(item.cover_art_sources ?? item.coverArtSources),
-    duration: typeof item.duration === "number" ? item.duration : null,
-    created_at: item.created_at,
-    artist: artists.length > 0 ? artists : (Array.isArray(item.artist) ? item.artist : item.artist ? [item.artist] : []),
-    categories: categories.length > 0 ? categories : (Array.isArray(item.categories) ? item.categories : item.categories ? [item.categories] : []),
-  };
-};
+// Map API response to Frontend Podcast type
+const mapPodcast = (item: any): Podcast => ({
+  id: String(item.id),
+  title: item.title ?? "",
+  coverArt: item.coverArt ?? item.cover_art ?? "",
+  coverArtHint: item.coverArtHint ?? item.cover_art_hint ?? "",
+  audioUrl: item.audioUrl ?? item.audio_url ?? "",
+  audioSources: toSourceList(item.audioSources ?? item.audio_sources),
+  coverArtSources: toSourceList(item.coverArtSources ?? item.cover_art_sources),
+  duration: typeof item.duration === "number" ? item.duration : null,
+  created_at: item.created_at ?? "",
+  artist: Array.isArray(item.artist) ? item.artist : [],
+  categories: Array.isArray(item.categories) ? item.categories : [],
+});
 
 export const PodcastProvider = ({ children }: { children: ReactNode }) => {
   const { loading: userLoading } = useUser();
@@ -89,97 +73,29 @@ export const PodcastProvider = ({ children }: { children: ReactNode }) => {
     offset?: number;
   } = {}): Promise<Podcast[]> => {
     try {
-      const byCategory = Boolean(params.category);
-      const byArtist = Boolean(params.artist);
+      const podcastIds = params.podcast_ids
+        ? Array.isArray(params.podcast_ids)
+          ? params.podcast_ids.join(",")
+          : String(params.podcast_ids)
+        : undefined;
 
-      // Category/artist filtering has to happen in SQL, *before* limit/offset.
-      // Filtering after .range() made every section fetch the newest podcasts
-      // of any category and then discard the non-matching ones, so most
-      // category rows rendered empty and never filled up.
-      //
-      // The `matched_*` embeds are the INNER JOINs that drive the filter. They
-      // are aliased so the plain `podcast_categories`/`podcast_artists` embeds
-      // still hydrate with the podcast's *complete* lists for the UI.
-      let query = supabase
-        .from("podcasts")
-        .select(
-          `
-          id, title, cover_art, cover_art_hint, audio_url, duration,
-          audio_sources, cover_art_sources, created_at,
-          podcast_artists(artists(uuid, name)),
-          podcast_categories(categories(uuid, name))${
-            byCategory
-              ? `,
-          matched_categories:podcast_categories!inner(categories!inner(uuid, name))`
-              : ""
-          }${
-            byArtist
-              ? `,
-          matched_artists:podcast_artists!inner(artists!inner(uuid, name))`
-              : ""
-          }
-        `
-        )
-        .order("created_at", { ascending: false });
+      const data = await apiClient.get("podcasts.php", {
+        action: "list",
+        category: params.category,
+        artist: params.artist,
+        playlist_id: params.playlist_id,
+        podcast_ids: podcastIds,
+        limit: params.limit ?? 50,
+        offset: params.offset ?? 0,
+      });
 
-      // Hide future (scheduled/unpublished) podcasts for everyone
-      query = query.lte("created_at", new Date().toISOString());
-
-      if (byCategory) {
-        query = query.ilike(
-          "matched_categories.categories.name",
-          escapeLikePattern(params.category as string),
-        );
-      }
-
-      if (byArtist) {
-        query = query.ilike(
-          "matched_artists.artists.name",
-          escapeLikePattern(params.artist as string),
-        );
-      }
-
-      // Filter by podcast IDs if specified
-      if (params.podcast_ids) {
-        const ids = Array.isArray(params.podcast_ids)
-          ? params.podcast_ids
-          : String(params.podcast_ids).split(",").map((s) => s.trim()).filter(Boolean);
-        if (ids.length > 0) {
-          query = query.in("id", ids);
-        }
-      }
-
-      // Filter by playlist ID if specified
-      if (params.playlist_id) {
-        const { data: items } = await supabase
-          .from("admin_playlist_items")
-          .select("podcast_id, sort_order")
-          .eq("playlist_id", params.playlist_id)
-          .order("sort_order", { ascending: true });
-
-        if (items && items.length > 0) {
-          const pIds = items.map((i) => String(i.podcast_id));
-          query = query.in("id", pIds);
-        } else {
-          return [];
-        }
-      }
-
-      // Pagination
-      const limit = params.limit ?? 50;
-      const offset = params.offset ?? 0;
-      query = query.range(offset, offset + limit - 1);
-
-      const { data, error } = await query;
-      if (error) throw error;
-
-      return (data || []).map(mapPodcast);
+      return (Array.isArray(data) ? data : []).map(mapPodcast);
     } catch (error) {
       // Re-throw so callers can tell "the request failed" from "there is
       // genuinely nothing here". Swallowing it as [] made one network blip
       // look like an empty list, which permanently latched
       // `hasMore = false` and truncated the page.
-      console.error("Error fetching podcasts from Supabase:", error);
+      console.error("Error fetching podcasts:", error);
       throw error;
     }
   };
@@ -189,15 +105,14 @@ export const PodcastProvider = ({ children }: { children: ReactNode }) => {
 
     const initData = async () => {
       try {
-        // Fetch metadata (all artists & categories) directly from Supabase
-        const [{ data: artistsData }, { data: categoriesData }] = await Promise.all([
-          supabase.from("artists").select("name").order("name"),
-          supabase.from("categories").select("name").order("name"),
+        const [categoriesData, artistsData] = await Promise.all([
+          apiClient.get("categories.php", { action: "list" }),
+          apiClient.get("artists.php", { action: "list" }),
         ]);
 
         setMetadata({
-          artists: (artistsData || []).map((a) => a.name).filter(Boolean),
-          categories: (categoriesData || []).map((c) => c.name).filter(Boolean),
+          artists: (artistsData || []).map((artist: any) => artist.name).filter(Boolean),
+          categories: (categoriesData || []).map((category: any) => category.name).filter(Boolean),
         });
 
         // Fetch initial "Recently Added" list (first page) ordered by created_at DESC
@@ -211,32 +126,19 @@ export const PodcastProvider = ({ children }: { children: ReactNode }) => {
     initData();
   }, [userLoading]);
 
-  const addPodcast = async (
-    podcast: Omit<Podcast, "id" | "created_at">,
-  ) => {
-    try {
-      const { data, error } = await supabase
-        .from("podcasts")
-        .insert({
-          title: podcast.title,
-          cover_art: podcast.coverArt,
-          cover_art_hint: podcast.coverArtHint || null,
-          audio_url: podcast.audioUrl,
-        })
-        .select("id")
-        .single();
-      
-      if (error) throw error;
-      
-      if (data) {
-        // Re-fetch "Recently Added" list from Supabase
-        const updated = await fetchPodcasts({ action: "list", limit: 50 });
-        setPodcasts(updated);
-      }
-    } catch (error) {
-      console.error("Error adding podcast:", error);
-    }
-  };
+  const addPodcast = useCallback(
+    (podcast: Omit<Podcast, "id">) => {
+      void podcast;
+      // Adding podcasts is an admin action through /api/admin/*. The public
+      // context only refreshes its cached list.
+      void fetchPodcasts({ action: "list", limit: 50 })
+        .then(setPodcasts)
+        .catch((error) => {
+          console.error("Error refreshing podcasts:", error);
+        });
+    },
+    [],
+  );
 
   // Expose a stable reference. `fetchPodcasts` is re-created on every render,
   // and consumers list it in effect dependency arrays, so an unstable

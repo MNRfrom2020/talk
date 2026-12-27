@@ -1,0 +1,242 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { handleHealthRequest, handlePublicRequest } from "../public"
+import { PUBLIC_PODCAST_SELECT_COLUMNS } from "../sql"
+import { FakeDatabase } from "./helpers/fake-db"
+import {
+  ARTIST_A,
+  ARTIST_FUTURE,
+  CATEGORY_A,
+  CATEGORY_FUTURE,
+  ORIGIN,
+  PLAYLIST_A,
+  PLAYLIST_FUTURE,
+  PODCAST_A,
+  PODCAST_B,
+  PODCAST_FUTURE,
+  createCatalogueState,
+} from "./helpers/fixtures"
+
+interface PublicPodcastBody {
+  id: string
+  artist: string[]
+  categories: string[]
+}
+
+interface PublicTaxonomyBody {
+  uuid: string
+  podcasts: PublicPodcastBody[]
+}
+
+interface PublicPlaylistBody {
+  id: string
+  podcast_ids: string[]
+  podcasts: PublicPodcastBody[]
+}
+
+async function getJson<T>(
+  db: FakeDatabase,
+  path: string
+): Promise<{ response: Response; body: T; sql: string[] }> {
+  const start = db.log.length
+  const response = await handlePublicRequest(
+    new Request(`${ORIGIN}${path}`),
+    ORIGIN,
+    db
+  )
+  const body = (await response.json()) as T
+  const sql = db.log.slice(start).map((entry) => entry.sql)
+  return { response, body, sql }
+}
+
+function assertAllContain(sql: string[], needle: string): void {
+  for (const statement of sql) {
+    assert.ok(
+      statement.includes(needle),
+      `Expected SQL to contain ${needle}, got: ${statement}`
+    )
+  }
+}
+
+test("public podcast list/detail filters future podcasts and future relations", async () => {
+  const db = new FakeDatabase({ state: createCatalogueState() })
+
+  const list = await getJson<PublicPodcastBody[]>(db, "/api/public/podcasts")
+  assert.equal(list.response.status, 200)
+  assert.deepEqual(
+    list.body.map((podcast) => podcast.id),
+    [PODCAST_A, PODCAST_B]
+  )
+  assert.deepEqual(list.body[0].artist, ["Artist A"])
+  assert.deepEqual(list.body[0].categories, ["Category A"])
+  assert.ok(list.sql.length > 0)
+  assertAllContain(list.sql, "p.created_at <= now()")
+  assertAllContain(list.sql, "a.created_at <= now()")
+  assertAllContain(list.sql, "c.created_at <= now()")
+
+  const detail = await getJson<PublicPodcastBody>(
+    db,
+    `/api/public/podcasts/${PODCAST_A}`
+  )
+  assert.equal(detail.response.status, 200)
+  assert.deepEqual(detail.body.artist, ["Artist A"])
+  assert.deepEqual(detail.body.categories, ["Category A"])
+  assertAllContain(detail.sql, "p.created_at <= now()")
+  assertAllContain(detail.sql, "a.created_at <= now()")
+  assertAllContain(detail.sql, "c.created_at <= now()")
+
+  const futureDetail = await getJson<{ error: string }>(
+    db,
+    `/api/public/podcasts/${PODCAST_FUTURE}`
+  )
+  assert.equal(futureDetail.response.status, 404)
+
+  assert.ok(PUBLIC_PODCAST_SELECT_COLUMNS.includes("AND a.created_at <= now()"))
+  assert.ok(PUBLIC_PODCAST_SELECT_COLUMNS.includes("AND c.created_at <= now()"))
+})
+
+test("public artist and category routes filter parents and embedded podcasts", async () => {
+  const db = new FakeDatabase({ state: createCatalogueState() })
+
+  const artists = await getJson<PublicTaxonomyBody[]>(db, "/api/public/artists")
+  assert.equal(artists.response.status, 200)
+  assert.deepEqual(
+    artists.body.map((artist) => artist.uuid),
+    [ARTIST_A]
+  )
+  assert.deepEqual(
+    artists.body[0].podcasts.map((podcast) => podcast.id),
+    [PODCAST_A, PODCAST_B]
+  )
+  assertAllContain(artists.sql, "a.created_at <= now()")
+  assert.ok(
+    artists.sql.some((statement) => statement.includes("p.created_at <= now()"))
+  )
+
+  const artistDetail = await getJson<PublicTaxonomyBody>(
+    db,
+    `/api/public/artists/${ARTIST_A}`
+  )
+  assert.equal(artistDetail.response.status, 200)
+  assert.deepEqual(
+    artistDetail.body.podcasts.map((podcast) => podcast.id),
+    [PODCAST_A, PODCAST_B]
+  )
+  assertAllContain(artistDetail.sql, "a.created_at <= now()")
+  assert.ok(
+    artistDetail.sql.some((statement) =>
+      statement.includes("p.created_at <= now()")
+    )
+  )
+
+  const futureArtist = await getJson<{ error: string }>(
+    db,
+    `/api/public/artists/${ARTIST_FUTURE}`
+  )
+  assert.equal(futureArtist.response.status, 404)
+
+  const categories = await getJson<PublicTaxonomyBody[]>(
+    db,
+    "/api/public/categories"
+  )
+  assert.equal(categories.response.status, 200)
+  assert.deepEqual(
+    categories.body.map((category) => category.uuid),
+    [CATEGORY_A]
+  )
+  assert.deepEqual(
+    categories.body[0].podcasts.map((podcast) => podcast.id),
+    [PODCAST_A, PODCAST_B]
+  )
+  assertAllContain(categories.sql, "c.created_at <= now()")
+  assert.ok(
+    categories.sql.some((statement) =>
+      statement.includes("p.created_at <= now()")
+    )
+  )
+
+  const categoryDetail = await getJson<PublicTaxonomyBody>(
+    db,
+    `/api/public/categories/${CATEGORY_A}`
+  )
+  assert.equal(categoryDetail.response.status, 200)
+  assert.deepEqual(
+    categoryDetail.body.podcasts.map((podcast) => podcast.id),
+    [PODCAST_A, PODCAST_B]
+  )
+  assertAllContain(categoryDetail.sql, "c.created_at <= now()")
+  assert.ok(
+    categoryDetail.sql.some((statement) =>
+      statement.includes("p.created_at <= now()")
+    )
+  )
+
+  const futureCategory = await getJson<{ error: string }>(
+    db,
+    `/api/public/categories/${CATEGORY_FUTURE}`
+  )
+  assert.equal(futureCategory.response.status, 404)
+})
+
+test("public playlist routes filter future playlists, items, and embedded podcasts", async () => {
+  const db = new FakeDatabase({ state: createCatalogueState() })
+
+  const list = await getJson<PublicPlaylistBody[]>(db, "/api/public/playlists")
+  assert.equal(list.response.status, 200)
+  assert.deepEqual(
+    list.body.map((playlist) => playlist.id),
+    [PLAYLIST_A]
+  )
+  assert.deepEqual(list.body[0].podcast_ids, [PODCAST_B, PODCAST_A])
+  assert.deepEqual(
+    list.body[0].podcasts.map((podcast) => podcast.id),
+    [PODCAST_B, PODCAST_A]
+  )
+  assertAllContain(list.sql, "pl.created_at <= now()")
+  assert.ok(
+    list.sql.some((statement) => statement.includes("p.created_at <= now()"))
+  )
+  const itemQuery = list.sql.find((statement) =>
+    statement.includes("FROM admin_playlist_items api")
+  )
+  assert.ok(itemQuery)
+  assert.ok(itemQuery.includes("a.created_at <= now()"))
+  assert.ok(itemQuery.includes("c.created_at <= now()"))
+
+  const detail = await getJson<PublicPlaylistBody>(
+    db,
+    `/api/public/playlists/${PLAYLIST_A}`
+  )
+  assert.equal(detail.response.status, 200)
+  assert.deepEqual(detail.body.podcast_ids, [PODCAST_B, PODCAST_A])
+  assertAllContain(detail.sql, "pl.created_at <= now()")
+  assert.ok(
+    detail.sql.some((statement) => statement.includes("p.created_at <= now()"))
+  )
+
+  const futurePlaylist = await getJson<{ error: string }>(
+    db,
+    `/api/public/playlists/${PLAYLIST_FUTURE}`
+  )
+  assert.equal(futurePlaylist.response.status, 404)
+})
+
+test("health endpoint reports ok and unavailable", async () => {
+  const db = new FakeDatabase()
+  const ok = await handleHealthRequest(
+    new Request(`${ORIGIN}/api/health`),
+    ORIGIN,
+    db
+  )
+  assert.equal(ok.status, 200)
+  assert.deepEqual(await ok.json(), { status: "ok" })
+
+  db.hooks.failWhen = (sql) => sql === "SELECT 1 AS ok"
+  const failed = await handleHealthRequest(
+    new Request(`${ORIGIN}/api/health`),
+    ORIGIN,
+    db
+  )
+  assert.equal(failed.status, 503)
+  assert.deepEqual(await failed.json(), { status: "unavailable" })
+})

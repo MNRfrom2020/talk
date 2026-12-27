@@ -1,9 +1,8 @@
-import { supabase } from "./supabase";
-import { apiClient } from "./api-client";
+import { apiClient, publicApiGet } from "./api-client";
 import type { Podcast, Playlist, User } from "./types";
 import { startOfDay, subDays, formatISO } from "date-fns";
 
-/** The alternate-mirror columns are text[] over PostgREST; tolerate anything. */
+/** The alternate-mirror columns are text[]; tolerate anything. */
 const asSourceList = (value: unknown): string[] => {
   if (!Array.isArray(value)) return [];
   return value
@@ -11,36 +10,27 @@ const asSourceList = (value: unknown): string[] => {
     .filter((entry) => entry.length > 0);
 };
 
+const mapPodcast = (item: any): Podcast => ({
+  id: String(item.id ?? ""),
+  title: item.title ?? "",
+  artist: Array.isArray(item.artist) ? item.artist : [],
+  categories: Array.isArray(item.categories) ? item.categories : [],
+  coverArt: item.coverArt ?? item.cover_art ?? "",
+  coverArtHint: item.coverArtHint ?? item.cover_art_hint ?? "",
+  audioUrl: item.audioUrl ?? item.audio_url ?? "",
+  duration: typeof item.duration === "number" ? item.duration : null,
+  audioSources: asSourceList(item.audioSources ?? item.audio_sources),
+  coverArtSources: asSourceList(item.coverArtSources ?? item.cover_art_sources),
+  created_at: item.created_at ?? "",
+});
+
 export async function getPodcasts(): Promise<Podcast[]> {
   try {
-    const { data, error } = await supabase
-      .from("podcasts")
-      .select(
-        `
-        id, title, cover_art, cover_art_hint, audio_url, duration,
-        audio_sources, cover_art_sources, created_at,
-        podcast_artists(artists(uuid, name)),
-        podcast_categories(categories(uuid, name))
-      `
-      )
-      .order("created_at", { ascending: false })
-      .limit(1000);
-
-    if (error) throw error;
-
-    return (data || []).map((item: any) => ({
-      id: String(item.id),
-      title: item.title,
-      artist: (item.podcast_artists ?? []).map((pa: any) => pa.artists?.name).filter(Boolean),
-      categories: (item.podcast_categories ?? []).map((pc: any) => pc.categories?.name).filter(Boolean),
-      coverArt: item.cover_art ?? "",
-      coverArtHint: item.cover_art_hint ?? "",
-      audioUrl: item.audio_url ?? "",
-      duration: typeof item.duration === "number" ? item.duration : null,
-      audioSources: asSourceList(item.audio_sources),
-      coverArtSources: asSourceList(item.cover_art_sources),
-      created_at: item.created_at,
-    }));
+    const data = await apiClient.get("podcasts.php", {
+      action: "list",
+      limit: 1000,
+    });
+    return (Array.isArray(data) ? data : []).map(mapPodcast);
   } catch (error) {
     console.error("Error fetching podcasts:", error);
     return [];
@@ -67,12 +57,12 @@ export async function getUsers(): Promise<User[]> {
 
 export async function getListeningActivity(userId: string) {
   const sevenDaysAgo = formatISO(startOfDay(subDays(new Date(), 6)));
-  
+
   try {
-    const data = await apiClient.get("stats.php", { 
-        action: "listening_activity",
-        user_uid: userId, 
-        since: sevenDaysAgo 
+    const data = await apiClient.get("stats.php", {
+      action: "listening_activity",
+      user_uid: userId,
+      since: sevenDaysAgo,
     });
 
     const activityByDate: Record<string, number> = {};
@@ -82,7 +72,7 @@ export async function getListeningActivity(userId: string) {
       if (!activityByDate[date]) {
         activityByDate[date] = 0;
       }
-      activityByDate[date] += (item.duration || 0);
+      activityByDate[date] += item.duration || 0;
     });
 
     return activityByDate;
@@ -96,10 +86,10 @@ export async function getRecentListeningStats(userId: string) {
   const thirtyDaysAgo = formatISO(subDays(new Date(), 30));
 
   try {
-    const data = await apiClient.get("stats.php", { 
-        action: "listening_stats", 
-        user_uid: userId, 
-        since: thirtyDaysAgo 
+    const data = await apiClient.get("stats.php", {
+      action: "listening_stats",
+      user_uid: userId,
+      since: thirtyDaysAgo,
     });
 
     const playedPodcastIds = new Set<string>();
@@ -110,7 +100,7 @@ export async function getRecentListeningStats(userId: string) {
       playedPodcastIds.add(item.id);
 
       const artists = Array.isArray(item.artist) ? item.artist : [item.artist];
-      artists.forEach((artist) => {
+      artists.forEach((artist: string) => {
         if (artist) artistCounts.set(artist, (artistCounts.get(artist) || 0) + 1);
       });
 
@@ -135,37 +125,20 @@ export async function getPaginatedPodcasts(page: number, limit: number) {
   const offset = (page - 1) * limit;
 
   try {
-    const { data, count, error } = await supabase
-      .from("podcasts")
-      .select(
-        `
-        id, title, cover_art, cover_art_hint, audio_url, duration,
-        audio_sources, cover_art_sources, created_at,
-        podcast_artists(artists(uuid, name)),
-        podcast_categories(categories(uuid, name))
-      `,
-        { count: "exact" }
-      )
-      .order("created_at", { ascending: false })
-      .range(offset, offset + limit - 1);
+    const data = await publicApiGet<any>("/api/public/podcasts", {
+      limit,
+      offset,
+    });
 
-    if (error) throw error;
+    const items = Array.isArray(data)
+      ? data
+      : Array.isArray(data?.podcasts)
+        ? data.podcasts
+        : [];
+    const count =
+      data && typeof data.count === "number" ? data.count : items.length;
 
-    const typedData = (data || []).map((item: any) => ({
-      id: String(item.id),
-      title: item.title,
-      artist: (item.podcast_artists ?? []).map((pa: any) => pa.artists?.name).filter(Boolean),
-      categories: (item.podcast_categories ?? []).map((pc: any) => pc.categories?.name).filter(Boolean),
-      coverArt: item.cover_art ?? "",
-      coverArtHint: item.cover_art_hint ?? "",
-      audioUrl: item.audio_url ?? "",
-      duration: typeof item.duration === "number" ? item.duration : null,
-      audioSources: asSourceList(item.audio_sources),
-      coverArtSources: asSourceList(item.cover_art_sources),
-      created_at: item.created_at,
-    }));
-
-    return { podcasts: typedData, count: count ?? 0 };
+    return { podcasts: items.map(mapPodcast), count };
   } catch (error) {
     console.error("Error fetching paginated podcasts:", error);
     return { podcasts: [], count: 0 };

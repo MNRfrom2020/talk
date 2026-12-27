@@ -1,83 +1,76 @@
- 
 import { useEffect, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { useUser } from "@/context/UserContext";
-import { supabase } from "@/lib/supabase";
 import type { Admin } from "@admin/lib/types";
 import { AdminAuthContext } from "./AdminAuthContext";
 
+interface MeResponse {
+  id: string;
+  email: string | null;
+  displayName: string | null;
+  avatarUrl: string | null;
+  isAdmin: boolean;
+  adminRole: string | null;
+}
+
 export const AdminAuthProvider = ({ children }: { children: ReactNode }) => {
-  const { user, loading: userLoading, logout } = useUser();
+  const { logout } = useUser();
   const [admin, setAdmin] = useState<Admin | null>(null);
   const [loading, setLoading] = useState(true);
   const navigate = useNavigate();
 
-  // `user` is rebuilt on every UserContext render, so flatten the parts this
-  // gate needs into stable values. Without this the effect below re-runs
-  // forever and the panel spins on "loading" indefinitely.
-  const rolesKey = Array.isArray(user.role) ? user.role.join("|") : (user.role ?? "");
-  const isLoggedIn = user.isLoggedIn;
-  const uid = user.uid;
-  const name = user.name;
-  const email = user.email;
-  const avatar = user.avatar;
-  const username = user.username;
-
   useEffect(() => {
-    if (userLoading) return;
-
     let cancelled = false;
 
-    const resolveAdmin = async () => {
-      // The role in localStorage is self-asserted and forgeable, so it is only
-      // used to decide whether to bother checking. Access actually requires a
-      // Supabase session that the Edge Function minted after verifying the
-      // role with MNR ID on the server.
-      const roles = rolesKey ? rolesKey.split("|") : [];
-      const maybeAdmin = isLoggedIn && (
-        roles.includes("Super Admin") ||
-        roles.includes("Super User") ||
-        roles.includes("superadmin")
-      );
-
-      if (!maybeAdmin) {
-        if (cancelled) return;
-        setAdmin(null);
-        if (window.location.pathname.startsWith("/antro/admin")) {
-          navigate("/", { replace: true });
-        }
-        setLoading(false);
-        return;
-      }
-
-      const { data } = await supabase.auth.getSession();
-      const verified = Boolean(data.session?.access_token);
-
+    const deny = () => {
       if (cancelled) return;
-
-      if (!verified) {
-        setAdmin(null);
-        if (window.location.pathname.startsWith("/antro/admin")) {
-          navigate("/", { replace: true });
-        }
-        setLoading(false);
-        return;
+      setAdmin(null);
+      if (window.location.pathname.startsWith("/antro/admin")) {
+        navigate("/", { replace: true });
       }
-
-      setAdmin({
-        id: uid || "",
-        name: name || "",
-        email: email || "",
-        avatar: avatar || "",
-        role: rolesKey.split("|").filter(Boolean).join(", "),
-        username: username || ""
-      } as Admin);
-      setLoading(false);
     };
 
-    resolveAdmin();
-    return () => { cancelled = true; };
-  }, [isLoggedIn, rolesKey, uid, name, email, avatar, username, userLoading, navigate]);
+    const resolveAdmin = async () => {
+      try {
+        const response = await fetch("/api/me", { credentials: "include" });
+        if (cancelled) return;
+
+        if (!response.ok) {
+          deny();
+          return;
+        }
+
+        const me = (await response.json()) as MeResponse;
+        if (cancelled) return;
+
+        if (!me || me.isAdmin !== true || !me.adminRole) {
+          deny();
+          return;
+        }
+
+        setAdmin({
+          id: me.id,
+          uid: me.id,
+          name: me.displayName ?? "",
+          email: me.email ?? "",
+          avatar: me.avatarUrl ?? "",
+          username: me.displayName ?? me.email ?? "",
+          role: me.adminRole,
+          adminRole: me.adminRole,
+        } as Admin);
+      } catch (error) {
+        console.error("Failed to verify admin session", error);
+        deny();
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
+
+    void resolveAdmin();
+    return () => {
+      cancelled = true;
+    };
+  }, [navigate]);
 
   const signIn = async () => {
     navigate("/login");
@@ -85,14 +78,12 @@ export const AdminAuthProvider = ({ children }: { children: ReactNode }) => {
 
   const signOut = () => {
     setAdmin(null);
-    // Clear the server-signed session too, otherwise admin access would
-    // survive a sign-out until the token expires.
-    void supabase.auth.signOut();
-    logout();
-    navigate("/");
+    void logout().then(() => {
+      navigate("/");
+    });
   };
 
-  if (loading || userLoading) {
+  if (loading) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-background">
         <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary"></div>
@@ -105,7 +96,7 @@ export const AdminAuthProvider = ({ children }: { children: ReactNode }) => {
     signIn,
     setAdmin,
     signOut,
-    loading: loading || userLoading,
+    loading,
   };
 
   return (

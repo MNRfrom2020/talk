@@ -3,10 +3,13 @@
 @tailwind utilities;
 
 @layer base {
+  /* One static .woff file covers the whole weight range. Declaring only
+     `normal` (400) made bold text (font-bold, 700) miss the face and fall back
+     to sans-serif, so the range lets every weight use Kalpurush. */
   @font-face {
     font-family: 'Kalpurush';
     src: url('/kalpurushWOFF.woff') format('woff');
-    font-weight: normal;
+    font-weight: 100 900;
     font-style: normal;
     font-display: swap;
   }
@@ -151,7 +154,7 @@
     @apply border-border;
   }
   body {
-    @apply bg-background text-foreground;
+    @apply bg-background text-foreground font-body;
   }
 }
 

@@ -4,7 +4,7 @@
 import * as React from "react";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { AnimatePresence } from "framer-motion";
-import { Camera, Clapperboard, Mic, User, TrendingUp, Home, ExternalLink, Edit3, Check, ChevronDown, ChevronUp } from "lucide-react";
+import { Camera, Clapperboard, Mic, User, TrendingUp, Home, ExternalLink, Edit3 } from "lucide-react";
 
 import { useForm } from "react-hook-form";
 import { z } from "zod";
@@ -40,7 +40,6 @@ import { cn } from "@/lib/utils";
 import ListeningChart from "@/components/podcasts/ListeningChart";
 import { usePlaylist } from "@/context/PlaylistContext";
 import { usePodcast } from "@/context/PodcastContext";
-import { saveUser as updateUserInDb } from "@/lib/actions";
 import { useEffect } from "react";
 import {
   Accordion,
@@ -52,33 +51,9 @@ import ThemeSwitcher from "@/components/ThemeSwitcher";
 import RoleBadge from "@/components/RoleBadge";
 import GoogleDriveBackupCard from "@/components/profile/GoogleDriveBackupCard";
 
-const hasSuperUserRole = (role?: string | string[]) => {
-  const userRoles = Array.isArray(role) ? role : [role || ""];
-  return userRoles.some((item) => item.toLowerCase().trim() === "super user");
-};
-
-const hasBackupAccessRole = (role?: string | string[]) => {
-  const userRoles = Array.isArray(role) ? role : [role || ""];
-  return userRoles.some((item) => {
-    const normalized = item.toLowerCase().trim();
-    return normalized === "subscriber" || normalized === "contributor";
-  });
-};
-
 const guestFormSchema = z.object({
   name: z.string().min(2, { message: "Name must be at least 2 characters." }),
   avatar: z.string().nullable(),
-});
-
-const userFormSchema = z.object({
-  full_name: z.string().min(2, { message: "Name must be at least 2 characters." }),
-  image: z.string().url("Must be a valid URL").nullable().or(z.literal("")),
-  email: z.string().email("Please enter a valid email address."),
-  pass: z
-    .string()
-    .min(6, "Password must be at least 6 characters")
-    .optional()
-    .or(z.literal("")),
 });
 
 
@@ -122,15 +97,8 @@ export default function ProfilePage() {
 
 
   const form = useForm<any>({
-    resolver: zodResolver(user.isGuest ? guestFormSchema : userFormSchema) as any,
-    defaultValues: user.isGuest
-      ? { name: user.name, avatar: user.avatar }
-      : {
-          full_name: user.name,
-          image: user.avatar,
-          email: user.email || "",
-          pass: "",
-        },
+    resolver: zodResolver(guestFormSchema) as any,
+    defaultValues: { name: user.name, avatar: user.avatar },
   });
 
   const favoritePodcasts = React.useMemo(() => {
@@ -179,16 +147,7 @@ export default function ProfilePage() {
   }, [history]);
 
   React.useEffect(() => {
-    if (user.isGuest) {
-        form.reset({ name: user.name, avatar: user.avatar });
-    } else {
-        form.reset({
-            full_name: user.name,
-            image: user.avatar,
-            email: user.email || "",
-            pass: "",
-        });
-    }
+    form.reset({ name: user.name, avatar: user.avatar });
     setAvatarPreview(user.avatar);
   }, [user, form]);
   
@@ -218,23 +177,10 @@ export default function ProfilePage() {
 
   async function onSubmit(values: any) {
     try {
-      const needsCloudSync = !!user.uid && hasSuperUserRole(user.role);
-
-      if (user.isGuest) {
-        await updateUser({ name: values.name, avatar: avatarPreview });
-      } else {
-        if (needsCloudSync) {
-          if (!user.uid || !user.username) {
-            throw new Error("User information is incomplete.");
-          }
-          await updateUserInDb({
-            uid: user.uid,
-            username: user.username,
-            ...values
-          });
-        }
-        await updateUser({ name: values.full_name, avatar: values.image });
-      }
+      await updateUser({
+        name: values.name ?? user.name,
+        avatar: avatarPreview,
+      });
       toast({
         title: "Profile Updated",
         description: "Your changes have been saved.",
@@ -248,8 +194,8 @@ export default function ProfilePage() {
     }
   }
 
-  function handleLogout() {
-    logout();
+  async function handleLogout() {
+    await logout();
     toast({
       title: "Logged Out",
       description: "You have been logged out.",
@@ -260,15 +206,15 @@ export default function ProfilePage() {
   const handleExport = () => {
     try {
       const dataToExport: any = {};
-      const keysToExport = ["user_profile", "podcast_history", "podcast_playlists_guest", "listening_log", "app_theme"];
+      const keysToExport = ["guest_profile", "podcast_history", "podcast_playlists_guest", "listening_log", "app_theme"];
       
       keysToExport.forEach(key => {
         const item = readRaw(key);
         if (!item) return;
-        // user_profile and app_theme are stored as plain text on purpose; the
-        // rest is JSON. A corrupt value is skipped rather than aborting the
-        // whole export, which used to leave the user with no file at all.
-        if (key === "user_profile" || key === "app_theme") {
+        // app_theme is stored as plain text on purpose; the rest is JSON. A
+        // corrupt value is skipped rather than aborting the whole export,
+        // which used to leave the user with no file at all.
+        if (key === "app_theme") {
           dataToExport[key] = item;
           return;
         }
@@ -318,7 +264,7 @@ export default function ProfilePage() {
         // used to copy whatever keys it contained into localStorage, which is
         // both a corruption risk and a way to overwrite unrelated state.
         const IMPORTABLE_KEYS = [
-          "user_profile",
+          "guest_profile",
           "podcast_history",
           "podcast_playlists_guest",
           "listening_log",
@@ -631,9 +577,7 @@ export default function ProfilePage() {
                         accept=".json"
                         onChange={handleImport}
                       />
-                      {!user.isGuest && hasBackupAccessRole(user.role) && (
-                        <GoogleDriveBackupCard />
-                      )}
+                      {!user.isGuest && <GoogleDriveBackupCard />}
                   </div>
 
                   <Separator />

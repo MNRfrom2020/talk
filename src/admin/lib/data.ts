@@ -1,13 +1,77 @@
-import { supabase } from "@/lib/supabase";
+import { adminApiFetch } from "./api";
 import type { Artist, Category, Podcast, Playlist } from "./types";
+
+interface AdminListResult<T> {
+  items: T[];
+  count: number;
+}
+
+async function listAdmin<T>(
+  resource: "podcasts" | "playlists" | "artists" | "categories",
+  params: URLSearchParams,
+): Promise<AdminListResult<T>> {
+  const data = await adminApiFetch<any>(
+    `/api/admin/${resource}?${params.toString()}`,
+  );
+  const items = Array.isArray(data)
+    ? (data as T[])
+    : Array.isArray(data?.[resource])
+      ? (data[resource] as T[])
+      : [];
+  const count =
+    data && typeof data.count === "number" ? data.count : items.length;
+  return { items, count };
+}
+
+function asSourceList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map((entry) => (typeof entry === "string" ? entry.trim() : ""))
+    .filter((entry) => entry.length > 0);
+}
+
+const mapPodcast = (item: any): Podcast => ({
+  id: String(item.id ?? ""),
+  title: item.title ?? "",
+  artist: Array.isArray(item.artist) ? item.artist : [],
+  artist_uuids: Array.isArray(item.artist_uuids) ? item.artist_uuids : [],
+  categories: Array.isArray(item.categories) ? item.categories : [],
+  category_uuids: Array.isArray(item.category_uuids) ? item.category_uuids : [],
+  coverArt: item.coverArt ?? item.cover_art ?? "",
+  coverArtHint: item.coverArtHint ?? item.cover_art_hint ?? "",
+  audioUrl: item.audioUrl ?? item.audio_url ?? "",
+  duration: typeof item.duration === "number" ? item.duration : null,
+  audioSources: asSourceList(item.audioSources ?? item.audio_sources),
+  coverArtSources: asSourceList(item.coverArtSources ?? item.cover_art_sources),
+  created_at: item.created_at ?? "",
+});
+
+const mapPlaylist = (item: any): Playlist => ({
+  id: String(item.id ?? ""),
+  name: item.name ?? "",
+  description: item.description ?? "",
+  podcast_ids: Array.isArray(item.podcast_ids)
+    ? item.podcast_ids.map(String)
+    : [],
+  created_at: item.created_at ?? "",
+  coverArt: item.coverArt ?? item.cover_art ?? null,
+});
+
+const mapTaxonomy = <T extends Artist | Category>(item: any): T =>
+  ({
+    uuid: String(item.uuid ?? ""),
+    name: item.name ?? "",
+    description: item.description ?? "",
+    image_url: item.image_url ?? null,
+    created_at: item.created_at ?? "",
+    podcast_count:
+      typeof item.podcast_count === "number" ? item.podcast_count : 0,
+  }) as T;
 
 export async function getPodcastCount(): Promise<number> {
   try {
-    const { count, error } = await supabase
-      .from("podcasts")
-      .select("*", { count: "exact", head: true });
-    if (error) throw error;
-    return count ?? 0;
+    const { count } = await listAdmin("podcasts", new URLSearchParams({ limit: "1" }));
+    return count;
   } catch (error) {
     console.error("Error fetching podcast count:", error);
     return 0;
@@ -16,11 +80,8 @@ export async function getPodcastCount(): Promise<number> {
 
 export async function getArtistCount(): Promise<number> {
   try {
-    const { count, error } = await supabase
-      .from("artists")
-      .select("*", { count: "exact", head: true });
-    if (error) throw error;
-    return count ?? 0;
+    const { count } = await listAdmin("artists", new URLSearchParams({ limit: "1" }));
+    return count;
   } catch (error) {
     console.error("Error fetching artist count:", error);
     return 0;
@@ -29,11 +90,8 @@ export async function getArtistCount(): Promise<number> {
 
 export async function getCategoryCount(): Promise<number> {
   try {
-    const { count, error } = await supabase
-      .from("categories")
-      .select("*", { count: "exact", head: true });
-    if (error) throw error;
-    return count ?? 0;
+    const { count } = await listAdmin("categories", new URLSearchParams({ limit: "1" }));
+    return count;
   } catch (error) {
     console.error("Error fetching category count:", error);
     return 0;
@@ -42,84 +100,21 @@ export async function getCategoryCount(): Promise<number> {
 
 export async function getPlaylistCount(): Promise<number> {
   try {
-    const { count, error } = await supabase
-      .from("playlists")
-      .select("*", { count: "exact", head: true });
-    if (error) throw error;
-    return count ?? 0;
+    const { count } = await listAdmin("playlists", new URLSearchParams({ limit: "1" }));
+    return count;
   } catch (error) {
     console.error("Error fetching playlist count:", error);
     return 0;
   }
 }
 
-/**
- * The alternate-mirror columns are text[] over PostgREST. Without this the
- * textarea stayed empty even though the database had rows saved: the admin
- * editor only ever sees what this mapper carries across.
- */
-const asSourceList = (value: unknown): string[] => {
-  if (!Array.isArray(value)) return [];
-  return value
-    .map((entry) => (typeof entry === "string" ? entry.trim() : ""))
-    .filter((entry) => entry.length > 0);
-};
-
-const mapPodcast = (item: any): Podcast => ({
-  id: String(item.id),
-  title: item.title,
-  artist: (item.podcast_artists ?? [])
-    .map((pa: any) => pa.artists?.name)
-    .filter(Boolean),
-  artist_uuids: (item.podcast_artists ?? [])
-    .map((pa: any) => pa.artists?.uuid)
-    .filter(Boolean),
-  categories: (item.podcast_categories ?? [])
-    .map((pc: any) => pc.categories?.name)
-    .filter(Boolean),
-  category_uuids: (item.podcast_categories ?? [])
-    .map((pc: any) => pc.categories?.uuid)
-    .filter(Boolean),
-  coverArt: item.cover_art,
-  coverArtHint: item.cover_art_hint,
-  audioUrl: item.audio_url,
-  duration: typeof item.duration === "number" ? item.duration : null,
-  audioSources: asSourceList(item.audio_sources),
-  coverArtSources: asSourceList(item.cover_art_sources),
-  created_at: item.created_at,
-});
-
-const mapPlaylist = (item: any): Playlist => {
-  const podcastIds = (item.admin_playlist_items ?? [])
-    .sort((a: any, b: any) => (a.sort_order ?? 0) - (b.sort_order ?? 0))
-    .map((pi: any) => String(pi.podcast_id));
-
-  return {
-    id: String(item.id),
-    name: item.name,
-    description: item.description ?? "",
-    podcast_ids: podcastIds,
-    created_at: item.created_at,
-    coverArt: item.cover_art ?? null,
-  };
-};
-
 export async function getPodcasts(): Promise<Podcast[]> {
   try {
-    const { data, error } = await supabase
-      .from("podcasts")
-      .select(
-        `
-        id, title, cover_art, cover_art_hint, audio_url, duration,
-        audio_sources, cover_art_sources, created_at,
-        podcast_artists(artists(uuid, name)),
-        podcast_categories(categories(uuid, name))
-      `
-      )
-      .order("created_at", { ascending: false })
-      .limit(1000);
-    if (error) throw error;
-    return (data || []).map(mapPodcast);
+    const { items } = await listAdmin<any>(
+      "podcasts",
+      new URLSearchParams({ limit: "1000" }),
+    );
+    return items.map(mapPodcast);
   } catch (error) {
     console.error("Error fetching podcasts:", error);
     return [];
@@ -128,18 +123,11 @@ export async function getPodcasts(): Promise<Podcast[]> {
 
 export async function getPlaylists(): Promise<Playlist[]> {
   try {
-    const { data, error } = await supabase
-      .from("playlists")
-      .select(
-        `
-        id, name, description, cover_art, created_at,
-        admin_playlist_items(podcast_id, sort_order)
-      `
-      )
-      .order("created_at", { ascending: false })
-      .limit(1000);
-    if (error) throw error;
-    return (data || []).map(mapPlaylist);
+    const { items } = await listAdmin<any>(
+      "playlists",
+      new URLSearchParams({ limit: "1000" }),
+    );
+    return items.map(mapPlaylist);
   } catch (error) {
     console.error("Error fetching playlists:", error);
     return [];
@@ -148,25 +136,11 @@ export async function getPlaylists(): Promise<Playlist[]> {
 
 export async function getArtists(): Promise<Artist[]> {
   try {
-    const { data, error } = await supabase
-      .from("artists")
-      .select(
-        `
-        uuid, name, description, image_url, created_at,
-        podcast_artists(podcast_id)
-      `
-      )
-      .order("created_at", { ascending: false })
-      .limit(1000);
-    if (error) throw error;
-    return (data || []).map((row: any) => ({
-      uuid: row.uuid,
-      name: row.name,
-      description: row.description ?? "",
-      image_url: row.image_url ?? null,
-      created_at: row.created_at,
-      podcast_count: row.podcast_artists?.length ?? 0,
-    }));
+    const { items } = await listAdmin<any>(
+      "artists",
+      new URLSearchParams({ limit: "1000" }),
+    );
+    return items.map((item) => mapTaxonomy<Artist>(item));
   } catch (error) {
     console.error("Error fetching artists:", error);
     return [];
@@ -175,25 +149,11 @@ export async function getArtists(): Promise<Artist[]> {
 
 export async function getCategories(): Promise<Category[]> {
   try {
-    const { data, error } = await supabase
-      .from("categories")
-      .select(
-        `
-        uuid, name, description, image_url, created_at,
-        podcast_categories(podcast_id)
-      `
-      )
-      .order("created_at", { ascending: false })
-      .limit(1000);
-    if (error) throw error;
-    return (data || []).map((row: any) => ({
-      uuid: row.uuid,
-      name: row.name,
-      description: row.description ?? "",
-      image_url: row.image_url ?? null,
-      created_at: row.created_at,
-      podcast_count: row.podcast_categories?.length ?? 0,
-    }));
+    const { items } = await listAdmin<any>(
+      "categories",
+      new URLSearchParams({ limit: "1000" }),
+    );
+    return items.map((item) => mapTaxonomy<Category>(item));
   } catch (error) {
     console.error("Error fetching categories:", error);
     return [];
@@ -203,22 +163,11 @@ export async function getCategories(): Promise<Category[]> {
 export async function getPaginatedPodcasts(page: number, limit: number) {
   try {
     const offset = (page - 1) * limit;
-    const { data, count, error } = await supabase
-      .from("podcasts")
-      .select(
-        `
-        id, title, cover_art, cover_art_hint, audio_url, duration,
-        audio_sources, cover_art_sources, created_at,
-        podcast_artists(artists(uuid, name)),
-        podcast_categories(categories(uuid, name))
-      `,
-        { count: "exact" }
-      )
-      .order("created_at", { ascending: false })
-      .range(offset, offset + limit - 1);
-    if (error) throw error;
-    const typedData = (data || []).map(mapPodcast);
-    return { podcasts: typedData, count: count ?? 0 };
+    const { items, count } = await listAdmin<any>(
+      "podcasts",
+      new URLSearchParams({ limit: String(limit), offset: String(offset) }),
+    );
+    return { podcasts: items.map(mapPodcast), count };
   } catch (error) {
     console.error("Error fetching paginated podcasts:", error);
     return { podcasts: [], count: 0 };
@@ -228,27 +177,14 @@ export async function getPaginatedPodcasts(page: number, limit: number) {
 export async function getPaginatedArtists(page: number, limit: number) {
   try {
     const offset = (page - 1) * limit;
-    const { data, count, error } = await supabase
-      .from("artists")
-      .select(
-        `
-        uuid, name, description, image_url, created_at,
-        podcast_artists(podcast_id)
-      `,
-        { count: "exact" }
-      )
-      .order("created_at", { ascending: false })
-      .range(offset, offset + limit - 1);
-    if (error) throw error;
-    const typedData: Artist[] = (data || []).map((row: any) => ({
-      uuid: row.uuid,
-      name: row.name,
-      description: row.description ?? "",
-      image_url: row.image_url ?? null,
-      created_at: row.created_at,
-      podcast_count: row.podcast_artists?.length ?? 0,
-    }));
-    return { artists: typedData, count: count ?? 0 };
+    const { items, count } = await listAdmin<any>(
+      "artists",
+      new URLSearchParams({ limit: String(limit), offset: String(offset) }),
+    );
+    return {
+      artists: items.map((item) => mapTaxonomy<Artist>(item)),
+      count,
+    };
   } catch (error) {
     console.error("Error fetching paginated artists:", error);
     return { artists: [], count: 0 };
@@ -258,27 +194,14 @@ export async function getPaginatedArtists(page: number, limit: number) {
 export async function getPaginatedCategories(page: number, limit: number) {
   try {
     const offset = (page - 1) * limit;
-    const { data, count, error } = await supabase
-      .from("categories")
-      .select(
-        `
-        uuid, name, description, image_url, created_at,
-        podcast_categories(podcast_id)
-      `,
-        { count: "exact" }
-      )
-      .order("created_at", { ascending: false })
-      .range(offset, offset + limit - 1);
-    if (error) throw error;
-    const typedData: Category[] = (data || []).map((row: any) => ({
-      uuid: row.uuid,
-      name: row.name,
-      description: row.description ?? "",
-      image_url: row.image_url ?? null,
-      created_at: row.created_at,
-      podcast_count: row.podcast_categories?.length ?? 0,
-    }));
-    return { categories: typedData, count: count ?? 0 };
+    const { items, count } = await listAdmin<any>(
+      "categories",
+      new URLSearchParams({ limit: String(limit), offset: String(offset) }),
+    );
+    return {
+      categories: items.map((item) => mapTaxonomy<Category>(item)),
+      count,
+    };
   } catch (error) {
     console.error("Error fetching paginated categories:", error);
     return { categories: [], count: 0 };
@@ -288,20 +211,11 @@ export async function getPaginatedCategories(page: number, limit: number) {
 export async function getPaginatedPlaylists(page: number, limit: number) {
   try {
     const offset = (page - 1) * limit;
-    const { data, count, error } = await supabase
-      .from("playlists")
-      .select(
-        `
-        id, name, description, cover_art, created_at,
-        admin_playlist_items(podcast_id, sort_order)
-      `,
-        { count: "exact" }
-      )
-      .order("created_at", { ascending: false })
-      .range(offset, offset + limit - 1);
-    if (error) throw error;
-    const typedData = (data || []).map(mapPlaylist);
-    return { playlists: typedData, count: count ?? 0 };
+    const { items, count } = await listAdmin<any>(
+      "playlists",
+      new URLSearchParams({ limit: String(limit), offset: String(offset) }),
+    );
+    return { playlists: items.map(mapPlaylist), count };
   } catch (error) {
     console.error("Error fetching paginated playlists:", error);
     return { playlists: [], count: 0 };
@@ -322,17 +236,18 @@ export async function getPaginatedPlaylists(page: number, limit: number) {
 export async function getPodcastsMissingDuration(limit = 500): Promise<
   { id: string; title: string; audioUrl: string }[]
 > {
-  const { data, error } = await supabase
-    .from("podcasts")
-    .select("id, title, audio_url")
-    .is("duration", null)
-    .limit(limit);
-  if (error) throw error;
-  return (data || []).map((row: any) => ({
-    id: String(row.id),
-    title: row.title,
-    audioUrl: row.audio_url,
-  }));
+  const { items } = await listAdmin<any>(
+    "podcasts",
+    new URLSearchParams({ limit: "2000" }),
+  );
+  return items
+    .filter((row) => row.duration === null || row.duration === undefined)
+    .slice(0, limit)
+    .map((row) => ({
+      id: String(row.id),
+      title: row.title ?? "",
+      audioUrl: row.audioUrl ?? row.audio_url ?? "",
+    }));
 }
 
 /**
@@ -390,16 +305,21 @@ export async function backfillDurations(
     if (seconds === null) {
       failed++;
     } else {
-      // goTrue-free write: RLS already allows the admin session to update.
-      const { error } = await supabase
-        .from("podcasts")
-        .update({ duration: seconds })
-        .eq("id", episode.id);
-      if (error) {
-        failed++;
-        console.error(`Could not save duration for ${episode.title}:`, error.message);
-      } else {
+      try {
+        await adminApiFetch(
+          `/api/admin/podcasts/${encodeURIComponent(episode.id)}`,
+          {
+            method: "PATCH",
+            body: JSON.stringify({ duration: seconds }),
+          },
+        );
         saved++;
+      } catch (error) {
+        failed++;
+        console.error(
+          `Could not save duration for ${episode.title}:`,
+          error instanceof Error ? error.message : error,
+        );
       }
     }
 

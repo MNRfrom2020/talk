@@ -1,0 +1,43 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "vite",
+  "buildCommand": "npm run build",
+  "outputDirectory": "dist",
+  "rewrites": [
+    { "source": "/api/(.*)", "destination": "/api/index" },
+    { "source": "/auth/callback", "destination": "/api/index" },
+    { "source": "/supabase", "destination": "/api/index" },
+    { "source": "/supabase/(.*)", "destination": "/api/index" },
+    { "source": "/homeuser", "destination": "/api/index" },
+    { "source": "/homeuser/(.*)", "destination": "/api/index" },
+    {
+      "source": "/((?!api/|api$|auth/callback|.*\\.[^/]+$).*)",
+      "destination": "/index.html"
+    }
+  ],
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        { "key": "X-Content-Type-Options", "value": "nosniff" },
+        { "key": "X-Frame-Options", "value": "DENY" },
+        {
+          "key": "Referrer-Policy",
+          "value": "strict-origin-when-cross-origin"
+        },
+        {
+          "key": "Permissions-Policy",
+          "value": "geolocation=(), microphone=(), camera=(), interest-cohort=()"
+        },
+        {
+          "key": "Strict-Transport-Security",
+          "value": "max-age=31536000; includeSubDomains"
+        },
+        {
+          "key": "Content-Security-Policy",
+          "value": "default-src 'self'; script-src 'self' 'sha256-mGmH1GzD4sWQl7IQjCJwgvhkM5aa8jc1Tiz1K+kFWUs=' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data:; img-src 'self' data: https:; media-src 'self' blob: https:; connect-src 'self' https://id.mnr.bd https://accounts.google.com https://www.googleapis.com https://archive.org https://*.archive.org https://gitlab.com https://raw.githubusercontent.com https://*.githubusercontent.com https://cdn.jsdelivr.net; frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self' https://id.mnr.bd"
+        }
+      ]
+    }
+  ]
+}

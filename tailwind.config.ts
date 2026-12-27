@@ -11,8 +11,9 @@ export default {
   theme: {
     extend: {
       fontFamily: {
-        body: ["'Kalpurush'", "sans-serif"],
-        headline: ["'Kalpurush'", "sans-serif"],
+        sans: ["'Kalpurush'", "system-ui", "sans-serif"],
+        body: ["'Kalpurush'", "system-ui", "sans-serif"],
+        headline: ["'Kalpurush'", "system-ui", "sans-serif"],
         code: ["monospace"],
       },
       colors: {

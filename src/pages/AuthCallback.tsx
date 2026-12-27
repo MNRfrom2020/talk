@@ -1,64 +1,42 @@
 import { useEffect, useState, useRef } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { exchangeCodeForUser } from "@/lib/mnr-auth";
-import { useUser } from "@/context/UserContext";
 import { Loader2, AlertCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 
+/**
+ * The server callback completes the OAuth exchange and redirects straight
+ * into the app. This page only reports an error passed in the query string.
+ */
+const ERROR_MESSAGES: Record<string, string> = {
+  access_denied: "আপনি লগইন বাতিল করেছেন। অনুগ্রহ করে আবার চেষ্টা করুন।",
+  account_disabled: "এই একাউন্টটি নিষ্ক্রিয় করা হয়েছে।",
+  invalid_state: "লগইন সেশন মেয়াদোত্তীর্ণ হয়েছে। আবার চেষ্টা করুন।",
+  token_exchange_failed: "MNR ID থেকে লগইন সম্পন্ন করা যায়নি। আবার চেষ্টা করুন।",
+};
+
 export default function AuthCallback() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { loginWithMnrId } = useUser();
   const [error, setError] = useState<string | null>(null);
-  const hasRefed = useRef(false);
+  const handled = useRef(false);
 
   useEffect(() => {
-    if (hasRefed.current) return;
-    hasRefed.current = true;
+    if (handled.current) return;
+    handled.current = true;
 
-    async function handleCallback() {
-      const code = searchParams.get("code");
-      const state = searchParams.get("state");
-      const errorParam = searchParams.get("error");
-
-      // Handle explicit denial from MNR ID
-      if (errorParam === "access_denied") {
-        setError("আপনি লগইন বাতিল করেছেন। অনুগ্রহ করে আবার চেষ্টা করুন।");
-        return;
-      }
-
-      if (!code || !state) {
-        setError("অবৈধ callback — প্রয়োজনীয় প্যারামিটার নেই।");
-        return;
-      }
-
-      try {
-        const mnrUser = await exchangeCodeForUser(code, state);
-
-        // Await this: the home page used to paint as "Guest" because the
-        // login (and its favourites fetch) was still in flight, and a
-        // rejection became an unhandled promise rejection.
-        await loginWithMnrId(mnrUser);
-
-        navigate("/", { replace: true });
-      } catch (err: any) {
-        console.error("MNR ID callback error:", err);
-        // Parse error message if it's a string
-        let errorMessage = "লগইন করতে সমস্যা হয়েছে। আবার চেষ্টা করুন।";
-        if (typeof err === 'string') {
-          errorMessage = err;
-        } else if (err?.message) {
-          errorMessage = err.message;
-        } else if (err?.error) {
-          errorMessage = err.error;
-        }
-        setError(errorMessage);
-      }
+    const errorParam = searchParams.get("error");
+    if (errorParam) {
+      setError(
+        ERROR_MESSAGES[errorParam] ||
+          "লগইন করতে সমস্যা হয়েছে। আবার চেষ্টা করুন।",
+      );
+      return;
     }
 
-    handleCallback();
-  }, [searchParams, loginWithMnrId, navigate]);
+    // No error and no client-side exchange: the server owns the callback.
+    navigate("/", { replace: true });
+  }, [searchParams, navigate]);
 
   if (error) {
     return (

@@ -29,11 +29,33 @@ Options -Indexes
     # allow-listed. Blocking them is the intended behaviour — turn those
     # features off in the Cloudflare dashboard instead of re-adding hashes.
     # The build itself ships no inline scripts, so 'self' is enough.
-    Header always set Content-Security-Policy "default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data:; img-src 'self' data: https:; media-src 'self' blob: https:; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://id.mnr.bd https://accounts.google.com https://www.googleapis.com https://archive.org https://*.archive.org https://gitlab.com https://raw.githubusercontent.com https://*.githubusercontent.com https://cdn.jsdelivr.net; frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self' https://id.mnr.bd"
+    # connect-src allows 'self' (same-origin /api/* calls, normally proxied
+    # to the Neon Function). If the API is served from a separate Neon
+    # Function origin, add that exact origin to connect-src, for example:
+    #   connect-src 'self' https://<your-neon-function-origin> ...
+    Header always set Content-Security-Policy "default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data:; img-src 'self' data: https:; media-src 'self' blob: https:; connect-src 'self' https://id.mnr.bd https://accounts.google.com https://www.googleapis.com https://archive.org https://*.archive.org https://gitlab.com https://raw.githubusercontent.com https://*.githubusercontent.com https://cdn.jsdelivr.net; frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self' https://id.mnr.bd"
 </IfModule>
 
 # Protect sensitive environment and configuration files
 <FilesMatch "^\.env">
+    Order allow,deny
+    Deny from all
+</FilesMatch>
+
+# Block all dotfiles (.git, .env*, etc.)
+<FilesMatch "^\.[^\.].*|^\.$">
+    Order allow,deny
+    Deny from all
+</FilesMatch>
+
+# Block local env files such as doc_2026-11-15.env.local
+<FilesMatch "^doc_.*\.env">
+    Order allow,deny
+    Deny from all
+</FilesMatch>
+
+# Never serve database dumps or SQL files
+<FilesMatch "\.(sql|dump)$">
     Order allow,deny
     Deny from all
 </FilesMatch>
@@ -44,15 +66,23 @@ Options -Indexes
 </FilesMatch>
 
 # React Router / Client-Side SPA Fallback
-# All requests that do not match an existing file or directory are redirected to index.html
+# Deny protected paths first so the fallback never serves config or secret files.
 <IfModule mod_rewrite.c>
   RewriteEngine On
   RewriteBase /
+  RewriteRule (^|/)\.git(/|$) - [F,L]
+  RewriteRule (^|/)doc_[^/]*\.env[^/]*$ - [F,L,NC]
+  RewriteRule (^|/)(supabase|homeuser)(/|$) - [F,L,NC]
+  RewriteRule \.(sql|dump)$ - [F,L,NC]
   RewriteRule ^index\.html$ - [L]
   RewriteCond %{REQUEST_FILENAME} !-f
   RewriteCond %{REQUEST_FILENAME} !-d
   RewriteCond %{REQUEST_FILENAME} !-l
   RewriteRule . /index.html [L]
+</IfModule>
+
+<IfModule mod_alias.c>
+  RedirectMatch 403 (?i)^/(supabase|homeuser)(/|$)
 </IfModule>
 
 # Fallback for hosts where mod_rewrite is unavailable. This is the whole app
