@@ -98,7 +98,7 @@ async function route(request: Request): Promise<Response> {
         if (request.method !== "GET") {
           return methodNotAllowed(request, appOrigin, "GET, OPTIONS")
         }
-        return await handleStart(request, config, getPool())
+        return await handleStart(request, config)
 
       case "/api/auth/mnr/callback":
         if (request.method !== "GET") {

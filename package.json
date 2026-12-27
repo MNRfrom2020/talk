@@ -14,7 +14,7 @@
     "format:fix": "biome format --write ./src",
     "typecheck": "tsc --noEmit",
     "typecheck:functions": "tsc -p functions/auth/tsconfig.json --noEmit",
-    "test:functions": "tsx --test functions/api/__tests__/*.test.ts"
+    "test:functions": "tsx --test functions/api/__tests__/*.test.ts functions/auth/__tests__/*.test.ts"
   },
   "dependencies": {
     "@hookform/resolvers": "^4.1.3",

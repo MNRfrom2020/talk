@@ -402,9 +402,32 @@ var import_node_process4 = __toESM(require("node:process"));
 var import_node_process3 = __toESM(require("node:process"));
 var SESSION_COOKIE_NAME = "session";
 var PRODUCTION_SESSION_COOKIE_NAME = "__Host-session";
+var LOGIN_COOKIE_NAME = "mnr_login";
+var PRODUCTION_LOGIN_COOKIE_NAME = "__Host-mnr_login";
+var LOGIN_COOKIE_MAX_AGE_SECONDS = 600;
 var MAX_COOKIE_HEADER_LENGTH = 16384;
 function getSessionCookieName(env = import_node_process3.default.env) {
   return env.NODE_ENV === "production" ? PRODUCTION_SESSION_COOKIE_NAME : SESSION_COOKIE_NAME;
+}
+function isSecureLoginCookie(appOrigin, env = import_node_process3.default.env) {
+  if (env.NODE_ENV === "production") return true;
+  try {
+    const url = new URL(appOrigin);
+    return !(url.protocol === "http:" && url.hostname === "localhost");
+  } catch {
+    return true;
+  }
+}
+function getLoginCookieName(appOrigin, env = import_node_process3.default.env) {
+  return isSecureLoginCookie(appOrigin, env) ? PRODUCTION_LOGIN_COOKIE_NAME : LOGIN_COOKIE_NAME;
+}
+function serializeLoginCookie(name, value, secure) {
+  const securePart = secure ? " Secure;" : "";
+  return `${name}=${value}; Path=/; HttpOnly;${securePart} SameSite=Lax; Max-Age=${LOGIN_COOKIE_MAX_AGE_SECONDS}`;
+}
+function serializeClearedLoginCookie(name, secure) {
+  const securePart = secure ? " Secure;" : "";
+  return `${name}=; Path=/; HttpOnly;${securePart} SameSite=Lax; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT`;
 }
 function parseCookieHeader(header) {
   const cookies = /* @__PURE__ */ new Map();
@@ -435,7 +458,7 @@ function serializeClearedSessionCookie(name) {
 // functions/auth/crypto.ts
 var import_node_crypto = require("node:crypto");
 var TOKEN_BYTES = 32;
-var PKCE_VERIFIER_BYTES = 48;
+var PKCE_VERIFIER_BYTES = 32;
 function randomToken() {
   return (0, import_node_crypto.randomBytes)(TOKEN_BYTES).toString("base64url");
 }
@@ -445,10 +468,17 @@ function randomUuid() {
 function sha256(input) {
   return (0, import_node_crypto.createHash)("sha256").update(input).digest();
 }
+function createPkceChallenge(verifier) {
+  return sha256(verifier).toString("base64url");
+}
 function createPkcePair() {
   const verifier = (0, import_node_crypto.randomBytes)(PKCE_VERIFIER_BYTES).toString("base64url");
-  const challenge = sha256(verifier).toString("base64url");
-  return { verifier, challenge };
+  return { verifier, challenge: createPkceChallenge(verifier) };
+}
+function timingSafeEqualString(left, right) {
+  const leftDigest = sha256(left);
+  const rightDigest = sha256(right);
+  return (0, import_node_crypto.timingSafeEqual)(leftDigest, rightDigest);
 }
 
 // functions/auth/session.ts
@@ -6787,49 +6817,71 @@ async function handleHealthRequest(request, appOrigin, db) {
 }
 
 // functions/auth/oauth.ts
+var import_node_process7 = __toESM(require("node:process"));
 var TOKEN_EXCHANGE_TIMEOUT_MS = 1e4;
 var MAX_AUTH_CODE_LENGTH = 8192;
 var MAX_STATE_LENGTH = 4096;
+var MAX_LOGIN_COOKIE_LENGTH = 4096;
+var MAX_PROVIDER_ERROR_BODY_LENGTH = 8192;
+var AUTH_CODE_PATTERN = /^[0-9a-f]{64}$/;
+var UUID_PATTERN2 = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+var PKCE_VERIFIER_PATTERN = /^[A-Za-z0-9._~-]{43,128}$/;
+var PROVIDER_ERROR_CODE_PATTERN = /^[A-Za-z0-9_.-]{1,64}$/;
 function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
-function readOptionalString(value, maxLength) {
+function parseHttpsAvatarUrl(value) {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
-  if (!trimmed) return null;
-  return trimmed.length > maxLength ? trimmed.slice(0, maxLength) : trimmed;
-}
-function parseExpiredAt(value) {
-  if (typeof value === "number" && Number.isFinite(value)) {
-    const milliseconds = Math.abs(value) < 1e12 ? value * 1e3 : value;
-    const date2 = new Date(milliseconds);
-    return Number.isNaN(date2.getTime()) ? null : date2.toISOString();
+  if (!trimmed || trimmed.length > 2048) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" || !parsed.hostname) return null;
+  } catch {
+    return null;
   }
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  if (!trimmed || trimmed.length > 64) return null;
-  const date = new Date(trimmed);
-  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+  return trimmed;
 }
 function extractProfile(payload) {
   if (!isRecord(payload)) return null;
   const user = payload.user;
   if (!isRecord(user)) return null;
-  const rawId = user.id;
-  if (typeof rawId !== "string" && typeof rawId !== "number") return null;
-  const subject = String(rawId);
-  if (!subject.trim() || subject.length > 512) return null;
-  const email = readOptionalString(user.email, 320);
-  const name = readOptionalString(user.name, 512);
-  const avatarUrl = readOptionalString(user.avatar, 2048);
+  if (typeof user.id !== "string" || !UUID_PATTERN2.test(user.id)) return null;
+  if (typeof user.email !== "string") return null;
+  const email = user.email.trim();
+  if (!email || email.length > 320) return null;
+  if (typeof user.name !== "string") return null;
+  const name = user.name.trim().slice(0, 512);
   return {
-    subject,
+    subject: user.id,
     email,
-    // Keep the profile displayable even if MNR omits the optional name.
-    displayName: name ?? email ?? subject,
-    avatarUrl,
-    expiredAt: parseExpiredAt(user.expired_at)
+    displayName: name || email,
+    avatarUrl: parseHttpsAvatarUrl(user.avatar)
   };
+}
+function encodeLoginCookie(payload) {
+  return Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+}
+function decodeLoginCookie(raw) {
+  if (!raw || raw.length > MAX_LOGIN_COOKIE_LENGTH) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(Buffer.from(raw, "base64url").toString("utf8"));
+  } catch {
+    return null;
+  }
+  if (!isRecord(parsed)) return null;
+  const { state, code_verifier: codeVerifier, return_to: returnTo } = parsed;
+  if (typeof state !== "string" || state.length === 0 || state.length > MAX_STATE_LENGTH) {
+    return null;
+  }
+  if (typeof codeVerifier !== "string" || !PKCE_VERIFIER_PATTERN.test(codeVerifier)) {
+    return null;
+  }
+  if (typeof returnTo !== "string" || returnTo.length === 0 || returnTo.length > 2048) {
+    return null;
+  }
+  return { state, code_verifier: codeVerifier, return_to: returnTo };
 }
 async function exchangeAuthorizationCode(config, code, codeVerifier, fetchImpl) {
   const controller = new AbortController();
@@ -6837,6 +6889,14 @@ async function exchangeAuthorizationCode(config, code, codeVerifier, fetchImpl) 
     () => controller.abort(),
     TOKEN_EXCHANGE_TIMEOUT_MS
   );
+  const form = new URLSearchParams({
+    grant_type: "authorization_code",
+    code,
+    client_id: config.mnrClientId,
+    client_secret: config.mnrClientSecret,
+    redirect_uri: config.mnrRedirectUri,
+    code_verifier: codeVerifier
+  });
   let payload;
   try {
     let response;
@@ -6844,17 +6904,10 @@ async function exchangeAuthorizationCode(config, code, codeVerifier, fetchImpl) 
       response = await fetchImpl(`${config.mnrIdUrl}/api/oauth/token`, {
         method: "POST",
         headers: {
-          "Content-Type": "application/json",
+          "Content-Type": "application/x-www-form-urlencoded",
           Accept: "application/json"
         },
-        body: JSON.stringify({
-          grant_type: "authorization_code",
-          code,
-          client_id: config.mnrClientId,
-          client_secret: config.mnrClientSecret,
-          redirect_uri: config.mnrRedirectUri,
-          code_verifier: codeVerifier
-        }),
+        body: form.toString(),
         redirect: "error",
         signal: controller.signal
       });
@@ -6863,11 +6916,21 @@ async function exchangeAuthorizationCode(config, code, codeVerifier, fetchImpl) 
       return null;
     }
     if (!response.ok) {
-      logAuthEvent("mnr_token_exchange_failed", { status: response.status });
+      let errorCode2 = null;
       try {
-        await response.body?.cancel();
+        const text = await response.text();
+        if (text.length <= MAX_PROVIDER_ERROR_BODY_LENGTH) {
+          const parsed = JSON.parse(text);
+          if (isRecord(parsed) && typeof parsed.error === "string" && PROVIDER_ERROR_CODE_PATTERN.test(parsed.error)) {
+            errorCode2 = parsed.error;
+          }
+        }
       } catch {
       }
+      logAuthEvent("mnr_token_exchange_failed", {
+        status: response.status,
+        error: errorCode2
+      });
       return null;
     }
     try {
@@ -6886,13 +6949,65 @@ async function exchangeAuthorizationCode(config, code, codeVerifier, fetchImpl) 
   }
   return profile;
 }
-function loginErrorRedirect(request, config, rawError) {
-  const errorCode2 = sanitizeErrorCode(rawError);
-  const loginUrl = new URL("/login", config.appOrigin);
-  loginUrl.searchParams.set("error", errorCode2);
-  return redirectResponse(request, config.appOrigin, loginUrl.toString(), 302);
+var ERROR_MESSAGES = {
+  invalid_callback: {
+    title: "Sign-in failed",
+    message: "The sign-in response was not valid."
+  },
+  invalid_state: {
+    title: "Sign-in expired",
+    message: "Your sign-in session expired or was not recognized."
+  },
+  access_denied: {
+    title: "Sign-in cancelled",
+    message: "Sign-in was cancelled. You can try again."
+  },
+  token_exchange_failed: {
+    title: "Sign-in failed",
+    message: "Sign-in with MNR ID could not be completed."
+  },
+  account_disabled: {
+    title: "Account disabled",
+    message: "This account is disabled."
+  },
+  oauth_error: {
+    title: "Sign-in failed",
+    message: "Sign-in could not be completed."
+  }
+};
+function errorPageResponse(code, status, extraHeaders) {
+  const entry = ERROR_MESSAGES[code] ?? ERROR_MESSAGES.oauth_error;
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>${entry.title}</title>
+<style>
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:system-ui,sans-serif;background:#f5f5f5;color:#1a1a1a}
+main{max-width:22rem;margin:1rem;padding:1.5rem;text-align:center;background:#fff;border:1px solid #ddd;border-radius:8px}
+h1{font-size:1.25rem;margin:0 0 .75rem}
+p{margin:0 0 1rem;color:#444}
+a{display:inline-block;padding:.5rem 1rem;border-radius:6px;background:#1a1a1a;color:#fff;text-decoration:none}
+</style>
+</head>
+<body>
+<main>
+<h1>${entry.title}</h1>
+<p>${entry.message}</p>
+<a href="/api/auth/mnr/start">Try again</a>
+</main>
+</body>
+</html>`;
+  const headers = new Headers(extraHeaders);
+  headers.set("Content-Type", "text/html; charset=utf-8");
+  headers.set("Cache-Control", "no-store");
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("Referrer-Policy", "no-referrer");
+  return new Response(html, { status, headers });
 }
-async function handleStart(request, config, db) {
+async function handleStart(request, config, env = import_node_process7.default.env) {
   const url = new URL(request.url);
   const returnTo = normalizeReturnTo(
     url.searchParams.get("return_to"),
@@ -6908,14 +7023,16 @@ async function handleStart(request, config, db) {
   }
   const state = randomToken();
   const { verifier, challenge } = createPkcePair();
-  const stateHash = sha256(state);
-  await db.query(
-    `
-      INSERT INTO oauth_transactions
-        (state_hash, code_verifier, return_to, created_at, expires_at)
-      VALUES ($1, $2, $3, now(), now() + interval '10 minutes')
-    `,
-    [stateHash, verifier, returnTo]
+  const cookieName = getLoginCookieName(config.appOrigin, env);
+  const secure = isSecureLoginCookie(config.appOrigin, env);
+  const loginCookie = serializeLoginCookie(
+    cookieName,
+    encodeLoginCookie({
+      state,
+      code_verifier: verifier,
+      return_to: returnTo
+    }),
+    secure
   );
   const authorizeUrl = new URL(`${config.mnrIdUrl}/auth/authorize`);
   authorizeUrl.searchParams.set("response_type", "code");
@@ -6928,84 +7045,66 @@ async function handleStart(request, config, db) {
     request,
     config.appOrigin,
     authorizeUrl.toString(),
-    302
+    302,
+    { "Set-Cookie": loginCookie }
   );
 }
-async function handleCallback(request, config, db, fetchImpl = fetch) {
+async function handleCallback(request, config, db, fetchImpl = fetch, env = import_node_process7.default.env) {
   const url = new URL(request.url);
+  const cookies = parseCookieHeader(request.headers.get("cookie"));
+  const loginCookieName = getLoginCookieName(config.appOrigin, env);
+  const loginCookieSecure = isSecureLoginCookie(config.appOrigin, env);
+  const loginCookie = decodeLoginCookie(cookies.get(loginCookieName) ?? null);
+  const clearLoginCookie = serializeClearedLoginCookie(
+    loginCookieName,
+    loginCookieSecure
+  );
+  const withClear = (extra) => {
+    const headers2 = new Headers(extra);
+    headers2.append("Set-Cookie", clearLoginCookie);
+    return headers2;
+  };
+  const fail = (code2, status) => errorPageResponse(code2, status, withClear());
+  const state = url.searchParams.get("state");
+  const cookieState = loginCookie?.state ?? null;
+  if (!cookieState || !state || state.length > MAX_STATE_LENGTH || !timingSafeEqualString(cookieState, state)) {
+    logAuthEvent("oauth_state_rejected");
+    return fail("invalid_state", 400);
+  }
   const errorParam = url.searchParams.get("error");
   const errorDescription = url.searchParams.get("error_description");
   if (errorParam !== null && errorParam.trim() !== "" || errorDescription !== null && errorDescription.trim() !== "") {
-    const code2 = sanitizeErrorCode(
-      errorParam && errorParam.trim() !== "" ? errorParam : "oauth_error"
-    );
-    logAuthEvent("oauth_provider_error", { error: code2 });
-    return loginErrorRedirect(request, config, code2);
+    const code2 = errorParam && errorParam.trim() === "access_denied" ? "access_denied" : "oauth_error";
+    logAuthEvent("oauth_provider_error", { error: sanitizeErrorCode(code2) });
+    return fail(code2, 400);
   }
   const code = url.searchParams.get("code");
-  const state = url.searchParams.get("state");
-  if (!code || !state || code.length > MAX_AUTH_CODE_LENGTH || state.length > MAX_STATE_LENGTH) {
-    return jsonResponse(
-      request,
-      config.appOrigin,
-      { error: "invalid_callback" },
-      400
-    );
+  if (!code || code.length > MAX_AUTH_CODE_LENGTH || !AUTH_CODE_PATTERN.test(code)) {
+    logAuthEvent("oauth_invalid_callback");
+    return fail("invalid_callback", 400);
   }
-  const stateHash = sha256(state);
-  const consumed = await db.query(
-    `
-      UPDATE oauth_transactions
-      SET consumed_at = now()
-      WHERE state_hash = $1
-        AND consumed_at IS NULL
-        AND expires_at > now()
-      RETURNING code_verifier, return_to
-    `,
-    [stateHash]
-  );
-  const transaction = consumed.rows[0];
-  if (!transaction) {
+  if (!loginCookie) {
     logAuthEvent("oauth_state_rejected");
-    return jsonResponse(
-      request,
-      config.appOrigin,
-      { error: "invalid_state" },
-      400
-    );
-  }
-  if (typeof transaction.code_verifier !== "string" || transaction.code_verifier.length === 0) {
-    return jsonResponse(
-      request,
-      config.appOrigin,
-      { error: "token_exchange_failed" },
-      502
-    );
+    return fail("invalid_state", 400);
   }
   const profile = await exchangeAuthorizationCode(
     config,
     code,
-    transaction.code_verifier,
+    loginCookie.code_verifier,
     fetchImpl
   );
   if (!profile) {
-    return jsonResponse(
-      request,
-      config.appOrigin,
-      { error: "token_exchange_failed" },
-      502
-    );
+    return fail("token_exchange_failed", 502);
   }
   const upserted = await db.query(
     `
       INSERT INTO app_users
-        (id, issuer, subject, email, display_name, avatar_url, status, mnr_expired_at, created_at, updated_at)
-      VALUES ($1, $2, $3, $4, $5, $6, 'active', $7::timestamptz, now(), now())
+        (id, issuer, subject, email, display_name, avatar_url, status, created_at, updated_at)
+      VALUES ($1, $2, $3, $4, $5, $6, 'active', now(), now())
       ON CONFLICT (issuer, subject) DO UPDATE
       SET email = EXCLUDED.email,
           display_name = EXCLUDED.display_name,
           avatar_url = EXCLUDED.avatar_url,
-          mnr_expired_at = EXCLUDED.mnr_expired_at,
           updated_at = now()
       RETURNING id::text AS id, status
     `,
@@ -7015,18 +7114,12 @@ async function handleCallback(request, config, db, fetchImpl = fetch) {
       profile.subject,
       profile.email,
       profile.displayName,
-      profile.avatarUrl,
-      profile.expiredAt
+      profile.avatarUrl
     ]
   );
   const user = upserted.rows[0];
   if (!user || user.status !== "active") {
-    return jsonResponse(
-      request,
-      config.appOrigin,
-      { error: "account_disabled" },
-      403
-    );
+    return fail("account_disabled", 403);
   }
   const membership = await db.query(
     `
@@ -7056,21 +7149,22 @@ async function handleCallback(request, config, db, fetchImpl = fetch) {
     `,
     [sessionHash, user.id, ttlSeconds]
   );
-  const cookieName = getSessionCookieName();
+  const cookieName = getSessionCookieName(env);
   const setCookie = serializeSessionCookie(cookieName, sessionToken, ttlSeconds);
-  const returnTo = normalizeReturnTo(transaction.return_to, config.appOrigin) ?? "/";
+  const returnTo = normalizeReturnTo(loginCookie.return_to, config.appOrigin) ?? "/";
   const destination = new URL(returnTo, config.appOrigin);
   if (destination.origin !== config.appOrigin) {
     destination.href = new URL("/", config.appOrigin).toString();
   }
+  const headers = new Headers();
+  headers.append("Set-Cookie", setCookie);
+  headers.append("Set-Cookie", clearLoginCookie);
   return redirectResponse(
     request,
     config.appOrigin,
     destination.toString(),
     302,
-    {
-      "Set-Cookie": setCookie
-    }
+    headers
   );
 }
 
@@ -7134,7 +7228,7 @@ async function route(request) {
         if (request.method !== "GET") {
           return methodNotAllowed(request, appOrigin, "GET, OPTIONS");
         }
-        return await handleStart(request, config, getPool());
+        return await handleStart(request, config);
       case "/api/auth/mnr/callback":
         if (request.method !== "GET") {
           return methodNotAllowed(request, appOrigin, "GET, OPTIONS");

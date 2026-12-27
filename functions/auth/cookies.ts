@@ -2,6 +2,9 @@ import process from "node:process"
 
 export const SESSION_COOKIE_NAME = "session"
 export const PRODUCTION_SESSION_COOKIE_NAME = "__Host-session"
+export const LOGIN_COOKIE_NAME = "mnr_login"
+export const PRODUCTION_LOGIN_COOKIE_NAME = "__Host-mnr_login"
+export const LOGIN_COOKIE_MAX_AGE_SECONDS = 600
 
 const MAX_COOKIE_HEADER_LENGTH = 16_384
 
@@ -11,6 +14,50 @@ export function getSessionCookieName(
   return env.NODE_ENV === "production"
     ? PRODUCTION_SESSION_COOKIE_NAME
     : SESSION_COOKIE_NAME
+}
+
+/**
+ * The login transaction cookie uses the Secure `__Host-` form in production
+ * and on any non-localhost origin. On plain `http://localhost` it falls back
+ * to a plain name without Secure so local development can complete sign-in.
+ */
+export function isSecureLoginCookie(
+  appOrigin: string,
+  env: NodeJS.ProcessEnv = process.env
+): boolean {
+  if (env.NODE_ENV === "production") return true
+  try {
+    const url = new URL(appOrigin)
+    return !(url.protocol === "http:" && url.hostname === "localhost")
+  } catch {
+    return true
+  }
+}
+
+export function getLoginCookieName(
+  appOrigin: string,
+  env: NodeJS.ProcessEnv = process.env
+): string {
+  return isSecureLoginCookie(appOrigin, env)
+    ? PRODUCTION_LOGIN_COOKIE_NAME
+    : LOGIN_COOKIE_NAME
+}
+
+export function serializeLoginCookie(
+  name: string,
+  value: string,
+  secure: boolean
+): string {
+  const securePart = secure ? " Secure;" : ""
+  return `${name}=${value}; Path=/; HttpOnly;${securePart} SameSite=Lax; Max-Age=${LOGIN_COOKIE_MAX_AGE_SECONDS}`
+}
+
+export function serializeClearedLoginCookie(
+  name: string,
+  secure: boolean
+): string {
+  const securePart = secure ? " Secure;" : ""
+  return `${name}=; Path=/; HttpOnly;${securePart} SameSite=Lax; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT`
 }
 
 export function parseCookieHeader(header: string | null): Map<string, string> {

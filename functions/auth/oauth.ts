@@ -1,6 +1,22 @@
+import process from "node:process"
 import type { AuthConfig } from "./config"
-import { getSessionCookieName, serializeSessionCookie } from "./cookies"
-import { createPkcePair, randomToken, randomUuid, sha256 } from "./crypto"
+import {
+  getLoginCookieName,
+  getSessionCookieName,
+  isSecureLoginCookie,
+  LOGIN_COOKIE_MAX_AGE_SECONDS,
+  parseCookieHeader,
+  serializeClearedLoginCookie,
+  serializeLoginCookie,
+  serializeSessionCookie,
+} from "./cookies"
+import {
+  createPkcePair,
+  randomToken,
+  randomUuid,
+  sha256,
+  timingSafeEqualString,
+} from "./crypto"
 import type { Queryable } from "./db"
 import {
   jsonResponse,
@@ -17,23 +33,31 @@ import {
 const TOKEN_EXCHANGE_TIMEOUT_MS = 10_000
 const MAX_AUTH_CODE_LENGTH = 8192
 const MAX_STATE_LENGTH = 4096
+const MAX_LOGIN_COOKIE_LENGTH = 4096
+const MAX_PROVIDER_ERROR_BODY_LENGTH = 8192
+
+export const AUTH_CODE_PATTERN = /^[0-9a-f]{64}$/
+export const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const PKCE_VERIFIER_PATTERN = /^[A-Za-z0-9._~-]{43,128}$/
+const PROVIDER_ERROR_CODE_PATTERN = /^[A-Za-z0-9_.-]{1,64}$/
 
 type FetchLike = (
   input: string | URL | Request,
   init?: RequestInit
 ) => Promise<Response>
 
-interface MnrProfile {
+export interface MnrProfile {
   subject: string
-  email: string | null
+  email: string
   displayName: string
   avatarUrl: string | null
-  expiredAt: string | null
 }
 
-interface ConsumedTransactionRow {
-  code_verifier: string | null
-  return_to: string | null
+interface LoginCookiePayload {
+  state: string
+  code_verifier: string
+  return_to: string
 }
 
 interface UserRow {
@@ -49,56 +73,80 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
-function readOptionalString(value: unknown, maxLength: number): string | null {
+function parseHttpsAvatarUrl(value: unknown): string | null {
   if (typeof value !== "string") return null
   const trimmed = value.trim()
-  if (!trimmed) return null
-  return trimmed.length > maxLength ? trimmed.slice(0, maxLength) : trimmed
-}
-
-function parseExpiredAt(value: unknown): string | null {
-  if (typeof value === "number" && Number.isFinite(value)) {
-    const milliseconds =
-      Math.abs(value) < 1_000_000_000_000 ? value * 1000 : value
-    const date = new Date(milliseconds)
-    return Number.isNaN(date.getTime()) ? null : date.toISOString()
+  if (!trimmed || trimmed.length > 2048) return null
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== "https:" || !parsed.hostname) return null
+  } catch {
+    return null
   }
-  if (typeof value !== "string") return null
-
-  const trimmed = value.trim()
-  if (!trimmed || trimmed.length > 64) return null
-  const date = new Date(trimmed)
-  return Number.isNaN(date.getTime()) ? null : date.toISOString()
+  return trimmed
 }
 
 /**
- * Reads only the non-sensitive profile fields from the MNR token response.
- * access_token is intentionally never read, persisted, logged, or returned.
- * MNR's role/expired_at claims are metadata only; admin authority comes from
+ * Reads only the strictly validated, non-sensitive profile fields from the MNR
+ * token response. `access_token` and `expired_at` are never read, persisted,
+ * logged, or returned. MNR role claims are ignored; admin authority comes from
  * admin_memberships in Postgres.
  */
-function extractProfile(payload: unknown): MnrProfile | null {
+export function extractProfile(payload: unknown): MnrProfile | null {
   if (!isRecord(payload)) return null
   const user = payload.user
   if (!isRecord(user)) return null
 
-  const rawId = user.id
-  if (typeof rawId !== "string" && typeof rawId !== "number") return null
-  const subject = String(rawId)
-  if (!subject.trim() || subject.length > 512) return null
-
-  const email = readOptionalString(user.email, 320)
-  const name = readOptionalString(user.name, 512)
-  const avatarUrl = readOptionalString(user.avatar, 2048)
+  if (typeof user.id !== "string" || !UUID_PATTERN.test(user.id)) return null
+  if (typeof user.email !== "string") return null
+  const email = user.email.trim()
+  if (!email || email.length > 320) return null
+  if (typeof user.name !== "string") return null
+  const name = user.name.trim().slice(0, 512)
 
   return {
-    subject,
+    subject: user.id,
     email,
-    // Keep the profile displayable even if MNR omits the optional name.
-    displayName: name ?? email ?? subject,
-    avatarUrl,
-    expiredAt: parseExpiredAt(user.expired_at),
+    displayName: name || email,
+    avatarUrl: parseHttpsAvatarUrl(user.avatar),
   }
+}
+
+function encodeLoginCookie(payload: LoginCookiePayload): string {
+  return Buffer.from(JSON.stringify(payload), "utf8").toString("base64url")
+}
+
+function decodeLoginCookie(raw: string | null): LoginCookiePayload | null {
+  if (!raw || raw.length > MAX_LOGIN_COOKIE_LENGTH) return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(Buffer.from(raw, "base64url").toString("utf8"))
+  } catch {
+    return null
+  }
+  if (!isRecord(parsed)) return null
+  const { state, code_verifier: codeVerifier, return_to: returnTo } = parsed
+  if (
+    typeof state !== "string" ||
+    state.length === 0 ||
+    state.length > MAX_STATE_LENGTH
+  ) {
+    return null
+  }
+  if (
+    typeof codeVerifier !== "string" ||
+    !PKCE_VERIFIER_PATTERN.test(codeVerifier)
+  ) {
+    return null
+  }
+  if (
+    typeof returnTo !== "string" ||
+    returnTo.length === 0 ||
+    returnTo.length > 2048
+  ) {
+    return null
+  }
+  return { state, code_verifier: codeVerifier, return_to: returnTo }
 }
 
 async function exchangeAuthorizationCode(
@@ -113,6 +161,15 @@ async function exchangeAuthorizationCode(
     TOKEN_EXCHANGE_TIMEOUT_MS
   )
 
+  const form = new URLSearchParams({
+    grant_type: "authorization_code",
+    code,
+    client_id: config.mnrClientId,
+    client_secret: config.mnrClientSecret,
+    redirect_uri: config.mnrRedirectUri,
+    code_verifier: codeVerifier,
+  })
+
   let payload: unknown
   try {
     let response: Response
@@ -120,17 +177,10 @@ async function exchangeAuthorizationCode(
       response = await fetchImpl(`${config.mnrIdUrl}/api/oauth/token`, {
         method: "POST",
         headers: {
-          "Content-Type": "application/json",
+          "Content-Type": "application/x-www-form-urlencoded",
           Accept: "application/json",
         },
-        body: JSON.stringify({
-          grant_type: "authorization_code",
-          code,
-          client_id: config.mnrClientId,
-          client_secret: config.mnrClientSecret,
-          redirect_uri: config.mnrRedirectUri,
-          code_verifier: codeVerifier,
-        }),
+        body: form.toString(),
         redirect: "error",
         signal: controller.signal,
       })
@@ -140,12 +190,28 @@ async function exchangeAuthorizationCode(
     }
 
     if (!response.ok) {
-      logAuthEvent("mnr_token_exchange_failed", { status: response.status })
+      // Only a whitelisted error code from a bounded JSON body is logged.
+      // The raw body, code, verifier, secret, and access_token never are.
+      let errorCode: string | null = null
       try {
-        await response.body?.cancel()
+        const text = await response.text()
+        if (text.length <= MAX_PROVIDER_ERROR_BODY_LENGTH) {
+          const parsed: unknown = JSON.parse(text)
+          if (
+            isRecord(parsed) &&
+            typeof parsed.error === "string" &&
+            PROVIDER_ERROR_CODE_PATTERN.test(parsed.error)
+          ) {
+            errorCode = parsed.error
+          }
+        }
       } catch {
-        // The error body is intentionally discarded and never logged.
+        // The error body is discarded and never logged.
       }
+      logAuthEvent("mnr_token_exchange_failed", {
+        status: response.status,
+        error: errorCode,
+      })
       return null
     }
 
@@ -167,21 +233,74 @@ async function exchangeAuthorizationCode(
   return profile
 }
 
-function loginErrorRedirect(
-  request: Request,
-  config: AuthConfig,
-  rawError: string | null
+const ERROR_MESSAGES: Record<string, { title: string; message: string }> = {
+  invalid_callback: {
+    title: "Sign-in failed",
+    message: "The sign-in response was not valid.",
+  },
+  invalid_state: {
+    title: "Sign-in expired",
+    message: "Your sign-in session expired or was not recognized.",
+  },
+  access_denied: {
+    title: "Sign-in cancelled",
+    message: "Sign-in was cancelled. You can try again.",
+  },
+  token_exchange_failed: {
+    title: "Sign-in failed",
+    message: "Sign-in with MNR ID could not be completed.",
+  },
+  account_disabled: {
+    title: "Account disabled",
+    message: "This account is disabled.",
+  },
+  oauth_error: {
+    title: "Sign-in failed",
+    message: "Sign-in could not be completed.",
+  },
+}
+
+function errorPageResponse(
+  code: string,
+  status: number,
+  extraHeaders?: HeadersInit
 ): Response {
-  const errorCode = sanitizeErrorCode(rawError)
-  const loginUrl = new URL("/login", config.appOrigin)
-  loginUrl.searchParams.set("error", errorCode)
-  return redirectResponse(request, config.appOrigin, loginUrl.toString(), 302)
+  const entry = ERROR_MESSAGES[code] ?? ERROR_MESSAGES.oauth_error
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>${entry.title}</title>
+<style>
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:system-ui,sans-serif;background:#f5f5f5;color:#1a1a1a}
+main{max-width:22rem;margin:1rem;padding:1.5rem;text-align:center;background:#fff;border:1px solid #ddd;border-radius:8px}
+h1{font-size:1.25rem;margin:0 0 .75rem}
+p{margin:0 0 1rem;color:#444}
+a{display:inline-block;padding:.5rem 1rem;border-radius:6px;background:#1a1a1a;color:#fff;text-decoration:none}
+</style>
+</head>
+<body>
+<main>
+<h1>${entry.title}</h1>
+<p>${entry.message}</p>
+<a href="/api/auth/mnr/start">Try again</a>
+</main>
+</body>
+</html>`
+  const headers = new Headers(extraHeaders)
+  headers.set("Content-Type", "text/html; charset=utf-8")
+  headers.set("Cache-Control", "no-store")
+  headers.set("X-Content-Type-Options", "nosniff")
+  headers.set("Referrer-Policy", "no-referrer")
+  return new Response(html, { status, headers })
 }
 
 export async function handleStart(
   request: Request,
   config: AuthConfig,
-  db: Queryable
+  env: NodeJS.ProcessEnv = process.env
 ): Promise<Response> {
   const url = new URL(request.url)
   const returnTo = normalizeReturnTo(
@@ -199,15 +318,17 @@ export async function handleStart(
 
   const state = randomToken()
   const { verifier, challenge } = createPkcePair()
-  const stateHash = sha256(state)
 
-  await db.query(
-    `
-      INSERT INTO oauth_transactions
-        (state_hash, code_verifier, return_to, created_at, expires_at)
-      VALUES ($1, $2, $3, now(), now() + interval '10 minutes')
-    `,
-    [stateHash, verifier, returnTo]
+  const cookieName = getLoginCookieName(config.appOrigin, env)
+  const secure = isSecureLoginCookie(config.appOrigin, env)
+  const loginCookie = serializeLoginCookie(
+    cookieName,
+    encodeLoginCookie({
+      state,
+      code_verifier: verifier,
+      return_to: returnTo,
+    }),
+    secure
   )
 
   const authorizeUrl = new URL(`${config.mnrIdUrl}/auth/authorize`)
@@ -222,7 +343,8 @@ export async function handleStart(
     request,
     config.appOrigin,
     authorizeUrl.toString(),
-    302
+    302,
+    { "Set-Cookie": loginCookie }
   )
 }
 
@@ -230,91 +352,81 @@ export async function handleCallback(
   request: Request,
   config: AuthConfig,
   db: Queryable,
-  fetchImpl: FetchLike = fetch
+  fetchImpl: FetchLike = fetch,
+  env: NodeJS.ProcessEnv = process.env
 ): Promise<Response> {
   const url = new URL(request.url)
+
+  // Always read and immediately clear the login transaction cookie, whatever
+  // the outcome of this callback. The cookie binds state, PKCE verifier, and
+  // return_to to this browser, so a state from another browser is rejected.
+  const cookies = parseCookieHeader(request.headers.get("cookie"))
+  const loginCookieName = getLoginCookieName(config.appOrigin, env)
+  const loginCookieSecure = isSecureLoginCookie(config.appOrigin, env)
+  const loginCookie = decodeLoginCookie(cookies.get(loginCookieName) ?? null)
+  const clearLoginCookie = serializeClearedLoginCookie(
+    loginCookieName,
+    loginCookieSecure
+  )
+  const withClear = (extra?: HeadersInit): Headers => {
+    const headers = new Headers(extra)
+    headers.append("Set-Cookie", clearLoginCookie)
+    return headers
+  }
+  const fail = (code: string, status: number): Response =>
+    errorPageResponse(code, status, withClear())
+
+  const state = url.searchParams.get("state")
+  const cookieState = loginCookie?.state ?? null
+  if (
+    !cookieState ||
+    !state ||
+    state.length > MAX_STATE_LENGTH ||
+    !timingSafeEqualString(cookieState, state)
+  ) {
+    logAuthEvent("oauth_state_rejected")
+    return fail("invalid_state", 400)
+  }
+
   const errorParam = url.searchParams.get("error")
   const errorDescription = url.searchParams.get("error_description")
-
   if (
     (errorParam !== null && errorParam.trim() !== "") ||
     (errorDescription !== null && errorDescription.trim() !== "")
   ) {
-    // Only the normalized error code reaches the redirect URL. The provider's
+    // Only a normalized code selects the generic page; the provider's
     // error_description is never reflected or logged.
-    const code = sanitizeErrorCode(
-      errorParam && errorParam.trim() !== "" ? errorParam : "oauth_error"
-    )
-    logAuthEvent("oauth_provider_error", { error: code })
-    return loginErrorRedirect(request, config, code)
+    const code =
+      errorParam && errorParam.trim() === "access_denied"
+        ? "access_denied"
+        : "oauth_error"
+    logAuthEvent("oauth_provider_error", { error: sanitizeErrorCode(code) })
+    return fail(code, 400)
   }
 
   const code = url.searchParams.get("code")
-  const state = url.searchParams.get("state")
   if (
     !code ||
-    !state ||
     code.length > MAX_AUTH_CODE_LENGTH ||
-    state.length > MAX_STATE_LENGTH
+    !AUTH_CODE_PATTERN.test(code)
   ) {
-    return jsonResponse(
-      request,
-      config.appOrigin,
-      { error: "invalid_callback" },
-      400
-    )
+    logAuthEvent("oauth_invalid_callback")
+    return fail("invalid_callback", 400)
   }
 
-  // Atomically consume the one-time state row. Missing, expired, and replayed
-  // states all yield no row and are rejected with 400.
-  const stateHash = sha256(state)
-  const consumed = await db.query<ConsumedTransactionRow>(
-    `
-      UPDATE oauth_transactions
-      SET consumed_at = now()
-      WHERE state_hash = $1
-        AND consumed_at IS NULL
-        AND expires_at > now()
-      RETURNING code_verifier, return_to
-    `,
-    [stateHash]
-  )
-  const transaction = consumed.rows[0]
-  if (!transaction) {
+  if (!loginCookie) {
     logAuthEvent("oauth_state_rejected")
-    return jsonResponse(
-      request,
-      config.appOrigin,
-      { error: "invalid_state" },
-      400
-    )
-  }
-
-  if (
-    typeof transaction.code_verifier !== "string" ||
-    transaction.code_verifier.length === 0
-  ) {
-    return jsonResponse(
-      request,
-      config.appOrigin,
-      { error: "token_exchange_failed" },
-      502
-    )
+    return fail("invalid_state", 400)
   }
 
   const profile = await exchangeAuthorizationCode(
     config,
     code,
-    transaction.code_verifier,
+    loginCookie.code_verifier,
     fetchImpl
   )
   if (!profile) {
-    return jsonResponse(
-      request,
-      config.appOrigin,
-      { error: "token_exchange_failed" },
-      502
-    )
+    return fail("token_exchange_failed", 502)
   }
 
   // Upsert keyed by (issuer, subject). status is deliberately NOT updated on
@@ -323,13 +435,12 @@ export async function handleCallback(
   const upserted = await db.query<UserRow>(
     `
       INSERT INTO app_users
-        (id, issuer, subject, email, display_name, avatar_url, status, mnr_expired_at, created_at, updated_at)
-      VALUES ($1, $2, $3, $4, $5, $6, 'active', $7::timestamptz, now(), now())
+        (id, issuer, subject, email, display_name, avatar_url, status, created_at, updated_at)
+      VALUES ($1, $2, $3, $4, $5, $6, 'active', now(), now())
       ON CONFLICT (issuer, subject) DO UPDATE
       SET email = EXCLUDED.email,
           display_name = EXCLUDED.display_name,
           avatar_url = EXCLUDED.avatar_url,
-          mnr_expired_at = EXCLUDED.mnr_expired_at,
           updated_at = now()
       RETURNING id::text AS id, status
     `,
@@ -340,17 +451,11 @@ export async function handleCallback(
       profile.email,
       profile.displayName,
       profile.avatarUrl,
-      profile.expiredAt,
     ]
   )
   const user = upserted.rows[0]
   if (!user || user.status !== "active") {
-    return jsonResponse(
-      request,
-      config.appOrigin,
-      { error: "account_disabled" },
-      403
-    )
+    return fail("account_disabled", 403)
   }
 
   // Admin status is determined only from Postgres memberships (never from MNR
@@ -387,23 +492,27 @@ export async function handleCallback(
     [sessionHash, user.id, ttlSeconds]
   )
 
-  const cookieName = getSessionCookieName()
+  const cookieName = getSessionCookieName(env)
   const setCookie = serializeSessionCookie(cookieName, sessionToken, ttlSeconds)
 
   const returnTo =
-    normalizeReturnTo(transaction.return_to, config.appOrigin) ?? "/"
+    normalizeReturnTo(loginCookie.return_to, config.appOrigin) ?? "/"
   const destination = new URL(returnTo, config.appOrigin)
   if (destination.origin !== config.appOrigin) {
     destination.href = new URL("/", config.appOrigin).toString()
   }
+
+  const headers = new Headers()
+  headers.append("Set-Cookie", setCookie)
+  headers.append("Set-Cookie", clearLoginCookie)
 
   return redirectResponse(
     request,
     config.appOrigin,
     destination.toString(),
     302,
-    {
-      "Set-Cookie": setCookie,
-    }
+    headers
   )
 }
+
+export { LOGIN_COOKIE_MAX_AGE_SECONDS }
