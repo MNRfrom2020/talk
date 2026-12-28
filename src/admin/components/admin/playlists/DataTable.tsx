@@ -18,7 +18,7 @@ import {
   DialogTitle,
 } from "@admin/components/ui/dialog";
 import PlaylistForm from "./PlaylistForm";
-import type { Artist, Category, Playlist, Podcast } from "@admin/lib/types";
+import type { Artist, Category, Platform, Playlist, Podcast } from "@admin/lib/types";
 import { ScrollArea } from "@admin/components/ui/scroll-area";
 import { CellActions } from "./columns";
 import PlaylistCard from "./PlaylistCard";
@@ -31,7 +31,7 @@ import {
 } from "@admin/components/ui/sheet";
 import AudioForm from "../audios/AudioForm";
 import { reorderPlaylist } from "@admin/lib/actions";
-import { getArtists, getCategories } from "@admin/lib/data";
+import { getArtists, getCategories, getPlatforms } from "@admin/lib/data";
 import { useToast } from "@admin/hooks/use-toast";
 
 const ITEMS_PER_PAGE = 20;
@@ -300,13 +300,16 @@ export function PlaylistsDataTable<TData extends Playlist, TValue>({
   const [taxonomy, setTaxonomy] = React.useState<{
     artists: Artist[];
     categories: Category[];
-  }>({ artists: [], categories: [] });
+    platforms: Platform[];
+  }>({ artists: [], categories: [], platforms: [] });
 
   React.useEffect(() => {
     let cancelled = false;
-    Promise.all([getArtists(), getCategories()]).then(([artists, categories]) => {
-      if (!cancelled) setTaxonomy({ artists, categories });
-    });
+    Promise.all([getArtists(), getCategories(), getPlatforms()]).then(
+      ([artists, categories, platforms]) => {
+        if (!cancelled) setTaxonomy({ artists, categories, platforms });
+      },
+    );
     return () => { cancelled = true; };
   }, []);
 
@@ -462,6 +465,7 @@ export function PlaylistsDataTable<TData extends Playlist, TValue>({
               podcast={selectedPodcast}
               artists={taxonomy.artists}
               categories={taxonomy.categories}
+              platforms={taxonomy.platforms}
               onClose={() => setIsAudioFormOpen(false)}
             />
           </ScrollArea>

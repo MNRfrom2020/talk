@@ -7,8 +7,8 @@ import { format, parseISO } from "date-fns";
 import { Button } from "@admin/components/ui/button";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@admin/components/ui/form";
 import { Input } from "@admin/components/ui/input";
-import { saveArtist, saveCategory } from "@admin/lib/actions";
-import type { Artist, Category } from "@admin/lib/types";
+import { saveArtist, saveCategory, savePlatform } from "@admin/lib/actions";
+import type { Artist, Category, Platform } from "@admin/lib/types";
 import { useToast } from "@admin/hooks/use-toast";
 
 const EntityFormSchema = z.object({
@@ -21,9 +21,11 @@ const EntityFormSchema = z.object({
 
 type EntityFormValues = z.infer<typeof EntityFormSchema>;
 
+type EntityType = "artist" | "category" | "platform";
+
 interface EntityFormProps {
-  entity: Artist | Category | null;
-  type: "artist" | "category";
+  entity: Artist | Category | Platform | null;
+  type: EntityType;
   onClose: () => void;
 }
 
@@ -52,7 +54,12 @@ export default function EntityForm({ entity, type, onClose }: EntityFormProps) {
     });
   }, [entity, form]);
 
-  const saveAction = type === "artist" ? saveArtist : saveCategory;
+  const saveAction =
+    type === "artist"
+      ? saveArtist
+      : type === "category"
+        ? saveCategory
+        : savePlatform;
 
   async function onSubmit(values: EntityFormValues) {
     setIsSubmitting(true);

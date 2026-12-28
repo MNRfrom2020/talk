@@ -1,6 +1,11 @@
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { ROW_ITEM } from "@/components/podcasts/PodcastRow";
+import {
+  ROW_HEADER_BUTTON,
+  ROW_HEADER_CONTROLS,
+  ROW_HEADER_TITLE,
+  ROW_ITEM,
+} from "@/components/podcasts/PodcastRow";
 import PodcastCardSkeleton from "./PodcastCardSkeleton";
 import PlaylistCardSkeleton from "./PlaylistCardSkeleton";
 
@@ -12,8 +17,9 @@ interface HorizontalSectionSkeletonProps {
 }
 
 /**
- * Mirrors PodcastRow: same heading, the same arrow buttons hidden below md,
- * the same edge-to-edge scroller with snap alignment and the same gaps.
+ * Mirrors PodcastRow: same heading, the same arrow controls at every
+ * breakpoint (muted and borderless on mobile), the same edge-to-edge scroller
+ * with snap alignment and the same gaps.
  */
 export default function HorizontalSectionSkeleton({
   title,
@@ -23,18 +29,13 @@ export default function HorizontalSectionSkeleton({
   return (
     <section aria-busy="true" aria-label={`Loading ${title}`}>
       <div className="mb-4 flex items-center justify-between gap-3">
-        <h2 className="font-headline text-2xl font-bold tracking-tight">
-          {title}
-        </h2>
-        <div
-          className="hidden shrink-0 items-center gap-2 md:flex"
-          aria-hidden="true"
-        >
+        <h2 className={ROW_HEADER_TITLE}>{title}</h2>
+        <div className={ROW_HEADER_CONTROLS} aria-hidden="true">
           <Button
             type="button"
             variant="secondary"
             size="icon"
-            className="h-8 w-8 rounded-full disabled:opacity-30"
+            className={ROW_HEADER_BUTTON}
             disabled
             tabIndex={-1}
           >
@@ -44,7 +45,7 @@ export default function HorizontalSectionSkeleton({
             type="button"
             variant="secondary"
             size="icon"
-            className="h-8 w-8 rounded-full disabled:opacity-30"
+            className={ROW_HEADER_BUTTON}
             disabled
             tabIndex={-1}
           >

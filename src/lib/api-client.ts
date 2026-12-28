@@ -5,6 +5,8 @@
  * server; user data lives locally (IndexedDB) plus the Google Drive backup.
  */
 
+import type { Platform } from "./types";
+
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -18,6 +20,67 @@ function normaliseSourceList(value: unknown): string[] {
 
 export type ApiQueryParams = Record<string, string | number | undefined | null>;
 
+// Neon PostgreSQL scales to zero after a quiet period, so the first request
+// after a break can be slow or fail while the database wakes up. Each attempt
+// gets a generous timeout; transient failures are retried with backoff.
+const PUBLIC_FETCH_TIMEOUT_MS = 13_000;
+const PUBLIC_FETCH_MAX_ATTEMPTS = 3;
+const PUBLIC_FETCH_BACKOFF_MS = [1500, 3000];
+const RETRYABLE_STATUSES = new Set([502, 503, 504]);
+
+export class PublicApiError extends Error {
+  readonly status: number | null;
+  readonly code: string;
+  readonly retryable: boolean;
+
+  constructor(
+    message: string,
+    options: { status?: number | null; code?: string; retryable?: boolean } = {},
+  ) {
+    super(message);
+    this.name = "PublicApiError";
+    this.status = options.status ?? null;
+    this.code = options.code ?? "request_failed";
+    this.retryable = options.retryable ?? false;
+  }
+}
+
+const wait = (ms: number) =>
+  new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+async function fetchPublicOnce<T>(path: string, query: string): Promise<T> {
+  const controller = new AbortController();
+  const timeout = setTimeout(
+    () => controller.abort(),
+    PUBLIC_FETCH_TIMEOUT_MS,
+  );
+  try {
+    const response = await fetch(query ? `${path}?${query}` : path, {
+      credentials: "same-origin",
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      let code = `http_${response.status}`;
+      try {
+        const body = await response.json();
+        if (body && typeof body.error === "string") code = body.error;
+      } catch {
+        // Keep the status-based code.
+      }
+      throw new PublicApiError(`Public API request failed: ${code}`, {
+        status: response.status,
+        code,
+        retryable: RETRYABLE_STATUSES.has(response.status),
+      });
+    }
+
+    return (await response.json()) as T;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 export async function publicApiGet<T = any>(
   path: string,
   params: ApiQueryParams = {},
@@ -28,22 +91,36 @@ export async function publicApiGet<T = any>(
     search.set(key, String(value));
   }
   const query = search.toString();
-  const response = await fetch(query ? `${path}?${query}` : path, {
-    credentials: "same-origin",
-  });
 
-  if (!response.ok) {
-    let code = `http_${response.status}`;
+  for (let attempt = 0; attempt < PUBLIC_FETCH_MAX_ATTEMPTS; attempt += 1) {
     try {
-      const body = await response.json();
-      if (body && typeof body.error === "string") code = body.error;
-    } catch {
-      // Keep the status-based code.
+      return await fetchPublicOnce<T>(path, query);
+    } catch (error) {
+      const isTimeout =
+        error instanceof Error &&
+        (error.name === "AbortError" || error.name === "TimeoutError");
+      const isNetworkError = error instanceof TypeError;
+      const retryable =
+        error instanceof PublicApiError
+          ? error.retryable
+          : isTimeout || isNetworkError;
+      const isLastAttempt = attempt >= PUBLIC_FETCH_MAX_ATTEMPTS - 1;
+
+      if (!retryable || isLastAttempt) {
+        if (isTimeout) {
+          throw new PublicApiError("Public API request timed out", {
+            code: "timeout",
+            retryable: true,
+          });
+        }
+        throw error;
+      }
+
+      await wait(PUBLIC_FETCH_BACKOFF_MS[attempt] ?? 3000);
     }
-    throw new Error(`Public API request failed: ${code}`);
   }
 
-  return (await response.json()) as T;
+  throw new PublicApiError("Public API request failed", { code: "failed" });
 }
 
 function listItems<T = any>(data: any, key: string): T[] {
@@ -63,11 +140,13 @@ function mapPodcastRow(row: any) {
   const artist = Array.isArray(row.artist)
     ? row.artist.filter((entry: unknown) => typeof entry === "string")
     : [];
+  const platforms = Array.isArray(row.platforms)
+    ? row.platforms.filter((entry: unknown) => typeof entry === "string")
+    : [];
   const categories = Array.isArray(row.categories)
     ? row.categories.filter((entry: unknown) => typeof entry === "string")
     : [];
   const coverArt = row.coverArt ?? row.cover_art ?? "";
-  const coverArtHint = row.coverArtHint ?? row.cover_art_hint ?? "";
   const audioUrl = row.audioUrl ?? row.audio_url ?? "";
   const audioSources = normaliseSourceList(row.audioSources ?? row.audio_sources);
   const coverArtSources = normaliseSourceList(
@@ -78,17 +157,16 @@ function mapPodcastRow(row: any) {
     id: String(row.id ?? ""),
     title: row.title ?? "",
     cover_art: coverArt,
-    cover_art_hint: coverArtHint,
     audio_url: audioUrl,
     audio_sources: audioSources,
     cover_art_sources: coverArtSources,
     duration: typeof row.duration === "number" ? row.duration : null,
     created_at: row.created_at ?? "",
     artist,
+    platforms,
     categories,
     // Camel-case aliases used by the UI.
     coverArt,
-    coverArtHint,
     audioUrl,
     audioSources,
     coverArtSources,
@@ -129,6 +207,25 @@ function mapTaxonomyRow(row: any) {
   };
 }
 
+function mapPlatformRow(row: any): Platform {
+  const podcasts = Array.isArray(row?.podcasts)
+    ? row.podcasts.map(mapPodcastRow)
+    : [];
+  const podcastCount =
+    typeof row?.podcast_count === "number"
+      ? row.podcast_count
+      : podcasts.length;
+
+  return {
+    uuid: String(row?.uuid ?? ""),
+    name: row?.name ?? "",
+    description: row?.description ?? "",
+    image_url: row?.image_url ?? null,
+    podcast_count: podcastCount,
+    podcasts,
+  };
+}
+
 // ─── Main API Client ───
 export const apiClient = {
   // ═══════════════════════════════════════════════════════
@@ -156,6 +253,13 @@ export const apiClient = {
       if (action === "get") return this._artistsGet(params);
       if (action === "podcasts") return this._artistsPodcasts(params);
       return this._artistsList();
+    }
+
+    // ── platforms.php ──
+    if (endpoint === "platforms.php") {
+      if (action === "get") return this._platformsGet(params);
+      if (action === "podcasts") return this._platformsPodcasts(params);
+      return this._platformsList();
     }
 
     // ── playlists.php ──
@@ -351,6 +455,29 @@ export const apiClient = {
     );
     const podcasts = Array.isArray(data?.podcasts) ? data.podcasts : [];
     return podcasts.map(mapPodcastRow);
+  },
+
+  // ═══════════════════════════════════════════════════════
+  // Private: Platforms
+  // ═══════════════════════════════════════════════════════
+  async _platformsList() {
+    const data = await publicApiGet<any>("/api/public/platforms", {
+      limit: 2000,
+    });
+    return listItems(data, "platforms").map(mapPlatformRow);
+  },
+
+  async _platformsGet(params: Record<string, any>) {
+    const id = String(params.uuid ?? params.id ?? "");
+    const data = await publicApiGet<any>(
+      `/api/public/platforms/${encodeURIComponent(id)}`,
+    );
+    return mapPlatformRow(data);
+  },
+
+  async _platformsPodcasts(params: Record<string, any>) {
+    const platform = await this._platformsGet(params);
+    return platform.podcasts;
   },
 
   // ═══════════════════════════════════════════════════════

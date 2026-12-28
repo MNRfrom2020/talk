@@ -6,11 +6,11 @@
 function podcastSelectColumns(publicOnly: boolean): string {
   const artistFilter = publicOnly ? "AND a.created_at <= now()" : ""
   const categoryFilter = publicOnly ? "AND c.created_at <= now()" : ""
+  const platformFilter = publicOnly ? "AND pf.created_at <= now()" : ""
   return `
     p.id::text AS id,
     p.title,
     p.cover_art,
-    p.cover_art_hint,
     p.audio_url,
     p.audio_sources,
     p.cover_art_sources,
@@ -35,7 +35,17 @@ function podcastSelectColumns(publicOnly: boolean): string {
       JOIN categories c ON c.uuid = pc.category_uuid
       WHERE pc.podcast_id = p.id
         ${categoryFilter}
-    ), '[]'::jsonb) AS categories
+    ), '[]'::jsonb) AS categories,
+    COALESCE((
+      SELECT jsonb_agg(
+        jsonb_build_object('uuid', pf.uuid::text, 'name', pf.name)
+        ORDER BY pf.name ASC, pf.uuid ASC
+      )
+      FROM podcast_platforms pp
+      JOIN platforms pf ON pf.uuid = pp.platform_id
+      WHERE pp.podcast_id = p.id
+        ${platformFilter}
+    ), '[]'::jsonb) AS platforms
   `
 }
 

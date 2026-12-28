@@ -32,6 +32,12 @@ type Row = Record<string, unknown>
 export const PUBLIC_DEFAULT_LIMIT = 200
 export const PUBLIC_MAX_LIMIT = 2000
 
+// Edge caching for anonymous catalogue reads only. Fresh data still reaches
+// users without a manual refresh: browsers must revalidate, while the CDN can
+// hold a short copy and serve stale data while it refreshes.
+export const PUBLIC_CACHE_CONTROL =
+  "public, s-maxage=60, stale-while-revalidate=300"
+
 export interface PublicListResult<T> {
   items: T[]
   count: number
@@ -43,6 +49,17 @@ function addParam(values: unknown[], value: unknown): string {
   return `$${values.length}`
 }
 
+function publicJsonResponse(
+  request: Request,
+  appOrigin: string,
+  body: unknown,
+  status = 200
+): Response {
+  return jsonResponse(request, appOrigin, body, status, {
+    "Cache-Control": PUBLIC_CACHE_CONTROL,
+  })
+}
+
 function listResponse<T>(
   request: Request,
   appOrigin: string,
@@ -50,14 +67,14 @@ function listResponse<T>(
   result: PublicListResult<T>
 ): Response {
   if (result.paginated) {
-    return jsonResponse(
+    return publicJsonResponse(
       request,
       appOrigin,
       { [key]: result.items, count: result.count },
       200
     )
   }
-  return jsonResponse(request, appOrigin, result.items, 200)
+  return publicJsonResponse(request, appOrigin, result.items, 200)
 }
 
 function buildPublicPodcastWhere(url: URL, values: unknown[]): string[] {
@@ -83,6 +100,14 @@ function buildPublicPodcastWhere(url: URL, values: unknown[]): string[] {
         WHERE pc_search.podcast_id = p.id
           AND c_search.created_at <= now()
           AND c_search.name ILIKE ${pattern}
+      )
+      OR EXISTS (
+        SELECT 1
+        FROM podcast_platforms pp_search
+        JOIN platforms pf_search ON pf_search.uuid = pp_search.platform_id
+        WHERE pp_search.podcast_id = p.id
+          AND pf_search.created_at <= now()
+          AND pf_search.name ILIKE ${pattern}
       )
     )`)
   }
@@ -458,6 +483,120 @@ export async function getPublicCategory(
   return mapPublicTaxonomy(row, podcastResult.rows.map(mapPublicPodcast))
 }
 
+export async function listPublicPlatforms(
+  db: Queryable,
+  url: URL
+): Promise<PublicListResult<PublicTaxonomy>> {
+  const pagination = parsePagination(
+    url,
+    PUBLIC_DEFAULT_LIMIT,
+    PUBLIC_MAX_LIMIT
+  )
+  const rowsResult = await db.query<Row>(
+    `
+      SELECT
+        pf.uuid::text AS uuid,
+        pf.name,
+        pf.description,
+        pf.image_url,
+        pf.created_at
+      FROM platforms pf
+      WHERE pf.created_at <= now()
+      ORDER BY pf.name ASC, pf.uuid ASC
+      LIMIT $1 OFFSET $2
+    `,
+    [pagination.limit, pagination.offset]
+  )
+  const rows = rowsResult.rows
+  const podcastsByPlatform = new Map<string, PublicPodcast[]>()
+  const platformIds = rows
+    .map((row) =>
+      typeof row.uuid === "string" ? row.uuid : String(row.uuid ?? "")
+    )
+    .filter(Boolean)
+
+  if (platformIds.length > 0) {
+    const podcastResult = await db.query<Row>(
+      `
+        SELECT
+          pp.platform_id::text AS relation_uuid,
+          pp.platform_id::text AS platform_id,
+          ${PODCAST_SELECT_COLUMNS}
+        FROM podcast_platforms pp
+        JOIN podcasts p ON p.id = pp.podcast_id
+        JOIN platforms pf ON pf.uuid = pp.platform_id
+        WHERE pp.platform_id = ANY($1::uuid[])
+          AND p.created_at <= now()
+          AND pf.created_at <= now()
+        ORDER BY p.created_at DESC, p.id DESC
+      `,
+      [platformIds]
+    )
+    for (const row of podcastResult.rows) {
+      const key = String(row.relation_uuid ?? row.platform_id ?? "")
+      if (!key) continue
+      const list = podcastsByPlatform.get(key)
+      const podcast = mapPublicPodcast(row)
+      if (list) {
+        list.push(podcast)
+      } else {
+        podcastsByPlatform.set(key, [podcast])
+      }
+    }
+  }
+
+  const items = rows.map((row) =>
+    mapPublicTaxonomy(row, podcastsByPlatform.get(String(row.uuid ?? "")) ?? [])
+  )
+
+  let count = items.length
+  if (pagination.paginated) {
+    const countResult = await db.query<Row>(
+      "SELECT count(*)::int AS count FROM platforms pf WHERE pf.created_at <= now()"
+    )
+    count = resultCount(countResult.rows, items.length)
+  }
+  return { items, count, paginated: pagination.paginated }
+}
+
+export async function getPublicPlatform(
+  db: Queryable,
+  uuid: string
+): Promise<PublicTaxonomy | null> {
+  const platformResult = await db.query<Row>(
+    `
+      SELECT
+        pf.uuid::text AS uuid,
+        pf.name,
+        pf.description,
+        pf.image_url,
+        pf.created_at
+      FROM platforms pf
+      WHERE pf.uuid = $1::uuid
+        AND pf.created_at <= now()
+      LIMIT 1
+    `,
+    [uuid]
+  )
+  const row = platformResult.rows[0]
+  if (!row) return null
+
+  const podcastResult = await db.query<Row>(
+    `
+      SELECT ${PODCAST_SELECT_COLUMNS}
+      FROM podcast_platforms pp
+      JOIN podcasts p ON p.id = pp.podcast_id
+      JOIN platforms pf ON pf.uuid = pp.platform_id
+      WHERE pp.platform_id = $1::uuid
+        AND p.created_at <= now()
+        AND pf.created_at <= now()
+      ORDER BY p.created_at DESC, p.id DESC
+    `,
+    [uuid]
+  )
+  return mapPublicTaxonomy(row, podcastResult.rows.map(mapPublicPodcast))
+}
+
 export async function listPublicPlaylists(
   db: Queryable,
   url: URL
@@ -574,7 +713,7 @@ export async function getPublicPlaylist(
 }
 
 function validatePublicPath(segments: string[]): {
-  resource: "podcasts" | "artists" | "categories" | "playlists"
+  resource: "podcasts" | "artists" | "categories" | "platforms" | "playlists"
   id: string | null
 } {
   const resource = segments[2]
@@ -582,6 +721,7 @@ function validatePublicPath(segments: string[]): {
     resource !== "podcasts" &&
     resource !== "artists" &&
     resource !== "categories" &&
+    resource !== "platforms" &&
     resource !== "playlists"
   ) {
     throw new ApiError(404, "not_found")
@@ -622,7 +762,7 @@ export async function handlePublicRequest(
       }
       const podcast = await getPublicPodcast(db, id)
       if (!podcast) throw new ApiError(404, "not_found")
-      return jsonResponse(request, appOrigin, podcast, 200)
+      return publicJsonResponse(request, appOrigin, podcast, 200)
     }
 
     if (resource === "artists") {
@@ -636,7 +776,7 @@ export async function handlePublicRequest(
       }
       const artist = await getPublicArtist(db, id)
       if (!artist) throw new ApiError(404, "not_found")
-      return jsonResponse(request, appOrigin, artist, 200)
+      return publicJsonResponse(request, appOrigin, artist, 200)
     }
 
     if (resource === "categories") {
@@ -650,7 +790,21 @@ export async function handlePublicRequest(
       }
       const category = await getPublicCategory(db, id)
       if (!category) throw new ApiError(404, "not_found")
-      return jsonResponse(request, appOrigin, category, 200)
+      return publicJsonResponse(request, appOrigin, category, 200)
+    }
+
+    if (resource === "platforms") {
+      if (id === null) {
+        return listResponse(
+          request,
+          appOrigin,
+          "platforms",
+          await listPublicPlatforms(db, url)
+        )
+      }
+      const platform = await getPublicPlatform(db, id)
+      if (!platform) throw new ApiError(404, "not_found")
+      return publicJsonResponse(request, appOrigin, platform, 200)
     }
 
     if (id === null) {
@@ -663,7 +817,7 @@ export async function handlePublicRequest(
     }
     const playlist = await getPublicPlaylist(db, id)
     if (!playlist) throw new ApiError(404, "not_found")
-    return jsonResponse(request, appOrigin, playlist, 200)
+    return publicJsonResponse(request, appOrigin, playlist, 200)
   } catch (error) {
     return apiErrorResponse(request, appOrigin, error, "public_api_failed")
   }

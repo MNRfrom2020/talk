@@ -8,6 +8,7 @@ import PodcastRow, { ROW_ITEM } from "./PodcastRow";
 import CategorySection from "./CategorySection";
 import ForYouSection from "./ForYouSection";
 import HorizontalSectionSkeleton from "@/components/skeletons/HorizontalSectionSkeleton";
+import CatalogueErrorState from "@/components/CatalogueErrorState";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Loader2 } from "lucide-react";
 
@@ -49,8 +50,19 @@ export default function PodcastLibrary({
 }: {
   showTitle?: boolean;
 }) {
-  const { podcasts, metadata, isLoading: podcastsLoading } = usePodcast();
-  const { playlists, isLoading: playlistsLoading } = usePlaylist();
+  const {
+    podcasts,
+    metadata,
+    isLoading: podcastsLoading,
+    error: podcastsError,
+    reload: reloadPodcasts,
+  } = usePodcast();
+  const {
+    playlists,
+    isLoading: playlistsLoading,
+    error: playlistsError,
+    reload: reloadPlaylists,
+  } = usePlaylist();
   const [visibleSections, setVisibleSections] = useState(
     INITIAL_VISIBLE_SECTIONS,
   );
@@ -143,6 +155,28 @@ export default function PodcastLibrary({
           <HorizontalSectionSkeleton title="Recently Added" kind="podcast" />
           <HorizontalSectionSkeleton title="Playlists" kind="playlist" />
           <HorizontalSectionSkeleton title="Quran" kind="podcast" />
+        </div>
+        <hr className="h-10 border-transparent md:hidden" />
+      </main>
+    );
+  }
+
+  if (podcastsError || playlistsError) {
+    return (
+      <main className={cn("p-4 sm:p-6 lg:p-8", "pb-24 md:pb-8")}>
+        <hr className="h-20 border-transparent md:hidden" />
+        <div className="space-y-8">
+          {showTitle && (
+            <h1 className="font-headline mb-6 text-3xl font-bold tracking-tight">
+              Browse All
+            </h1>
+          )}
+          <CatalogueErrorState
+            onRetry={() => {
+              reloadPodcasts();
+              reloadPlaylists();
+            }}
+          />
         </div>
         <hr className="h-10 border-transparent md:hidden" />
       </main>

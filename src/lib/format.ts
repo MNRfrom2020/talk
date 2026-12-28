@@ -1,3 +1,29 @@
+/**
+ * Artist and platform credits on one compact line, e.g. "বিমল কর • Mirche Bangla".
+ * Empty entries are dropped, so a missing side never leaves a dangling dot.
+ */
+const normaliseCreditGroup = (value: unknown): string => {
+  const entries =
+    typeof value === "string"
+      ? [value]
+      : Array.isArray(value)
+        ? value
+        : [];
+  return entries
+    .filter((entry): entry is string => typeof entry === "string")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0)
+    .join(", ");
+};
+
+export const formatPodcastCredits = (
+  artists?: readonly (string | null | undefined)[] | string | null,
+  platforms?: readonly (string | null | undefined)[] | string | null,
+): string =>
+  [normaliseCreditGroup(artists), normaliseCreditGroup(platforms)]
+    .filter((group) => group.length > 0)
+    .join(" • ");
+
 /** Human-readable byte size. Shared by the download and storage screens. */
 export const formatBytes = (bytes: number | null | undefined): string => {
   if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes <= 0) return "0 B";

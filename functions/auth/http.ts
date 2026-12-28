@@ -58,7 +58,7 @@ export function jsonResponse(
 ): Response {
   const headers = new Headers(extraHeaders)
   headers.set("Content-Type", "application/json; charset=utf-8")
-  headers.set("Cache-Control", "no-store")
+  if (!headers.has("Cache-Control")) headers.set("Cache-Control", "no-store")
   headers.set("X-Content-Type-Options", "nosniff")
   appendVary(headers, "Origin")
   if (appOrigin) applyCorsHeaders(headers, request, appOrigin)

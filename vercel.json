@@ -6,10 +6,6 @@
   "rewrites": [
     { "source": "/api/(.*)", "destination": "/api/index" },
     { "source": "/auth/callback", "destination": "/api/index" },
-    { "source": "/supabase", "destination": "/api/index" },
-    { "source": "/supabase/(.*)", "destination": "/api/index" },
-    { "source": "/homeuser", "destination": "/api/index" },
-    { "source": "/homeuser/(.*)", "destination": "/api/index" },
     {
       "source": "/((?!api/|api$|auth/callback|.*\\.[^/]+$).*)",
       "destination": "/index.html"
@@ -35,7 +31,7 @@
         },
         {
           "key": "Content-Security-Policy",
-          "value": "default-src 'self'; script-src 'self' 'sha256-mGmH1GzD4sWQl7IQjCJwgvhkM5aa8jc1Tiz1K+kFWUs=' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data:; img-src 'self' data: https:; media-src 'self' blob: https:; connect-src 'self' https://id.mnr.bd https://accounts.google.com https://www.googleapis.com https://archive.org https://*.archive.org https://gitlab.com https://raw.githubusercontent.com https://*.githubusercontent.com https://cdn.jsdelivr.net; frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self' https://id.mnr.bd"
+          "value": "default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: https:; media-src 'self' blob: https:; connect-src 'self' https://id.mnr.bd https://accounts.google.com https://www.googleapis.com https://archive.org https://*.archive.org https://gitlab.com https://raw.githubusercontent.com https://*.githubusercontent.com https://cdn.jsdelivr.net; frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self' https://id.mnr.bd"
         }
       ]
     }

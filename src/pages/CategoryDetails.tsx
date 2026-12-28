@@ -27,6 +27,8 @@ import { usePlaylist } from "@/context/PlaylistContext";
 import PlaylistCard from "@/components/playlists/PlaylistCard";
 import ResumePlayButton from "@/components/player/ResumePlayButton";
 import { useInfiniteScroll } from "@/hooks/use-infinite-scroll";
+import CatalogueErrorState from "@/components/CatalogueErrorState";
+import PodcastGridSkeleton from "@/components/skeletons/PodcastGridSkeleton";
 
 const PODCASTS_PER_PAGE = 20;
 
@@ -43,6 +45,7 @@ const CategoryPage = () => {
   const [podcasts, setPodcasts] = React.useState<any[]>([]);
   const [offset, setOffset] = React.useState(0);
   const [isLoading, setIsLoading] = React.useState(false);
+  const [error, setError] = React.useState(false);
   const [hasMore, setHasMore] = React.useState(true);
 
   // Reset offset and fetch when category or user changes
@@ -55,6 +58,7 @@ const CategoryPage = () => {
 
   const fetchCategoryPodcasts = async (offsetToFetch: number) => {
     setIsLoading(true);
+    setError(false);
     try {
       const data = await fetchPodcasts({
         action: "list",
@@ -68,8 +72,9 @@ const CategoryPage = () => {
       }
       
       setPodcasts(prev => offsetToFetch === 0 ? data : [...prev, ...data]);
-    } catch (error) {
-      console.error("Error fetching podcasts:", error);
+    } catch (err) {
+      console.error("Error fetching podcasts:", err);
+      setError(true);
     } finally {
       setIsLoading(false);
     }
@@ -201,6 +206,14 @@ const CategoryPage = () => {
                   </div>
 
                   <TabsContent value="audios">
+                    {isLoading && podcasts.length === 0 ? (
+                      <PodcastGridSkeleton count={12} />
+                    ) : error && podcasts.length === 0 ? (
+                      <CatalogueErrorState
+                        onRetry={() => void fetchCategoryPodcasts(0)}
+                      />
+                    ) : (
+                      <>
                     <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
                       {podcastsInCategory.map((podcast) => (
                         <PodcastCard
@@ -232,12 +245,14 @@ const CategoryPage = () => {
                       </p>
                     )}
                     
-                    {podcastsInCategory.length === 0 && !isLoading && (
+                    {podcastsInCategory.length === 0 && !isLoading && !error && (
                       <div className="flex h-48 items-center justify-center rounded-md border border-dashed">
                         <p className="text-muted-foreground">
                           No podcasts found in this category.
                         </p>
                       </div>
+                    )}
+                      </>
                     )}
                   </TabsContent>
                   

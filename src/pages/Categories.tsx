@@ -12,24 +12,30 @@ import { usePlayer } from "@/context/PlayerContext";
 import { useEffect, useState } from "react";
 import { apiClient } from "@/lib/api-client";
 import TileGridSkeleton from "@/components/skeletons/TileGridSkeleton";
+import CatalogueErrorState from "@/components/CatalogueErrorState";
 
 const CategoriesPage = () => {
   const { isExpanded } = usePlayer();
   const [categories, setCategories] = useState<string[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState(false);
+
+  const fetchCategories = async () => {
+    setIsLoading(true);
+    setError(false);
+    try {
+      const meta = await apiClient.get("podcasts.php", { action: "meta" });
+      setCategories(meta.categories || []);
+    } catch (err) {
+      console.error("Error fetching categories:", err);
+      setError(true);
+    } finally {
+      setIsLoading(false);
+    }
+  };
 
   useEffect(() => {
-    const fetchCategories = async () => {
-      try {
-        const meta = await apiClient.get("podcasts.php", { action: "meta" });
-        setCategories(meta.categories || []);
-      } catch (error) {
-        console.error("Error fetching categories:", error);
-      } finally {
-        setIsLoading(false);
-      }
-    };
-    fetchCategories();
+    void fetchCategories();
   }, []);
 
   return (
@@ -57,6 +63,10 @@ const CategoriesPage = () => {
                     <TileGridSkeleton
                       count={12}
                       className="w-full gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6"
+                    />
+                  ) : error ? (
+                    <CatalogueErrorState
+                      onRetry={() => void fetchCategories()}
                     />
                   ) : categories.length > 0 ? (
                     <div className="w-full grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">

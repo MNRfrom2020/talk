@@ -16,6 +16,7 @@ import type { Podcast } from "@/lib/types";
 import { usePlayer } from "@/context/PlayerContext";
 import { Card, CardContent } from "@/components/ui/card";
 import { cn, formatDuration } from "@/lib/utils";
+import { formatPodcastCredits } from "@/lib/format";
 import { Badge } from "../ui/badge";
 import {
   DropdownMenu,
@@ -226,9 +227,10 @@ export default function PodcastCard({
     }
   };
 
-  const artistText = Array.isArray(podcast.artist)
-    ? podcast.artist.join(", ")
-    : podcast.artist || "Unknown Artist";
+  const creditsText = formatPodcastCredits(
+    podcast.artist,
+    podcast.platforms,
+  );
     
   // Stored length, so a card shows a time before the file is ever opened.
   // `duration` below is the played-length from the player, which only exists
@@ -401,7 +403,7 @@ export default function PodcastCard({
               alt={podcast.title}
               podcast={podcast}
               className="w-full h-full object-cover rounded-md object-cover"
-              data-ai-hint={podcast.coverArtHint}
+              data-ai-hint={podcast.title}
             />
              {downloadState === 'downloaded' && (
               <div className="absolute bottom-1.5 right-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-primary/80 backdrop-blur-sm">
@@ -417,8 +419,8 @@ export default function PodcastCard({
           <h3 className="h-12 font-semibold text-foreground line-clamp-2">
             {podcast.title}
           </h3>
-          <p className="h-5 text-sm text-muted-foreground line-clamp-1">
-            {artistText}
+          <p className="h-5 min-w-0 truncate text-sm text-muted-foreground">
+            {creditsText}
           </p>
           {durationLabel && (
             <p className="mt-0.5 text-xs tabular-nums text-muted-foreground/80">
@@ -453,7 +455,7 @@ export default function PodcastCard({
             // play control on a card. Kept on the right, where it has always
             // been. The wrapper is inset by the card's p-4, so right-2 here is
             // the same 24px from the card edge that right-6 used to give.
-            "pointer-events-auto absolute bottom-0 right-2 z-10 flex h-12 w-12 translate-y-1/2 items-center justify-center rounded-full bg-accent text-accent-foreground shadow-xl transition-all duration-300",
+            "pointer-events-auto absolute bottom-0 right-2 z-10 flex h-12 w-12 translate-y-1/2 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-xl transition-all duration-300",
             "scale-90 opacity-0 group-hover:scale-100 group-hover:opacity-100 focus-visible:scale-100 focus-visible:opacity-100",
             { "scale-100 opacity-100": isActive && isPlaying },
           )}

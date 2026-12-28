@@ -66,8 +66,8 @@ export default defineConfig(({ mode }) => {
           short_name: env.VITE_APP_HEADER || appName,
           description: env.VITE_APP_DESCRIPTION || "Your personalized Audio Story library.",
           // Matches the app's own background so install doesn't flash white.
-          background_color: "#242424",
-          theme_color: "#121212",
+          background_color: "#0F0F0F",
+          theme_color: "#0F0F0F",
           lang: "en",
           id: "/",
           icons: [

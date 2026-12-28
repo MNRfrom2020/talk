@@ -19,7 +19,7 @@ import {
   DialogTitle,
 } from "@admin/components/ui/dialog";
 import AudioForm from "./AudioForm";
-import type { Artist, Category, Podcast } from "@admin/lib/types";
+import type { Artist, Category, Platform, Podcast } from "@admin/lib/types";
 import { ScrollArea } from "@admin/components/ui/scroll-area";
 import AudioCard from "./AudioCard";
 import { CellActions } from "./columns";
@@ -29,6 +29,7 @@ interface DataTableProps<TData, TValue> {
   data: TData[];
   artists: Artist[];
   categories: Category[];
+  platforms: Platform[];
   pageCount: number;
   onRefresh?: () => void;
 }
@@ -38,6 +39,7 @@ export function AudiosDataTable<TData extends Podcast, TValue>({
   data,
   artists,
   categories,
+  platforms,
   pageCount,
   onRefresh,
 }: DataTableProps<TData, TValue>) {
@@ -172,6 +174,7 @@ export function AudiosDataTable<TData extends Podcast, TValue>({
               podcast={selectedPodcast}
               artists={artists}
               categories={categories}
+              platforms={platforms}
               onClose={() => {
                   setIsFormOpen(false);
                   // Only refresh after a real save; reloading on Cancel threw

@@ -16,9 +16,11 @@ import {
 import {
   type AdminPlaylist,
   type AdminPlaylistItemRow,
+  type AdminPlatform,
   type AdminPodcast,
   type AdminTaxonomy,
   mapAdminPlaylist,
+  mapAdminPlatform,
   mapAdminPodcast,
   mapAdminTaxonomy,
 } from "./mappers"
@@ -27,20 +29,27 @@ import {
   parsePagination,
   parseSearch,
   parseSort,
+  parseStringParam,
   resultCount,
 } from "./query"
 import { PODCAST_SELECT_COLUMNS } from "./sql"
 import {
   UUID_PATTERN,
+  bulkDeleteAuditLogsSchema,
   createArtistSchema,
   createCategorySchema,
+  createPlatformSchema,
   createPlaylistSchema,
   createPodcastSchema,
+  deleteAllAuditLogsSchema,
+  isPositiveIntegerId,
   isUuid,
+  normalizeMirrorUrlList,
   parseOptionalDateToIso,
   reorderPlaylistSchema,
   updateArtistSchema,
   updateCategorySchema,
+  updatePlatformSchema,
   updatePlaylistSchema,
   updatePodcastSchema,
 } from "./validation"
@@ -55,7 +64,12 @@ export interface AdminRequestOptions {
   transaction?: <T>(work: (tx: Queryable) => Promise<T>) => Promise<T>
 }
 
-type AdminResource = "podcasts" | "playlists" | "artists" | "categories"
+type AdminResource =
+  | "podcasts"
+  | "playlists"
+  | "artists"
+  | "categories"
+  | "platforms"
 
 interface AdminListResult<T> {
   items: T[]
@@ -91,12 +105,14 @@ function addParam(values: unknown[], value: unknown): string {
   return `$${values.length}`
 }
 
-function normalizeOptionalText(
-  value: string | null | undefined
-): string | null {
-  if (value === null || value === undefined) return null
-  const trimmed = value.trim()
-  return trimmed ? trimmed : null
+function sameStringList(
+  left: readonly string[],
+  right: readonly string[]
+): boolean {
+  return (
+    left.length === right.length &&
+    left.every((value, index) => value === right[index])
+  )
 }
 
 function requestIdFor(request: Request): string {
@@ -215,6 +231,200 @@ async function appendAuditLog(
 }
 
 /* -------------------------------------------------------------------------- */
+/*                             Audit log viewer                              */
+/* -------------------------------------------------------------------------- */
+
+export const AUDIT_LOG_DEFAULT_LIMIT = 25
+export const AUDIT_LOG_MAX_LIMIT = 100
+
+export interface AdminAuditLog {
+  id: string
+  actor_user_id: string | null
+  actor_name: string | null
+  actor_email: string | null
+  action: string
+  target_table: string
+  target_id: string
+  before_summary: unknown
+  after_summary: unknown
+  request_id: string | null
+  created_at: string
+}
+
+function textOrNull(value: unknown): string | null {
+  if (value === null || value === undefined) return null
+  if (typeof value === "string") return value
+  if (value instanceof Date) return value.toISOString()
+  return String(value)
+}
+
+function jsonSummary(value: unknown): unknown {
+  if (typeof value !== "string") return value ?? null
+  try {
+    return JSON.parse(value) as unknown
+  } catch {
+    return value
+  }
+}
+
+function mapAuditLogRow(row: Row): AdminAuditLog {
+  return {
+    id: String(row.id ?? ""),
+    actor_user_id: textOrNull(row.actor_user_id),
+    actor_name: textOrNull(row.actor_name),
+    actor_email: textOrNull(row.actor_email),
+    action: String(row.action ?? ""),
+    target_table: String(row.target_table ?? ""),
+    target_id: String(row.target_id ?? ""),
+    before_summary: jsonSummary(row.before_summary),
+    after_summary: jsonSummary(row.after_summary),
+    request_id: textOrNull(row.request_id),
+    created_at: textOrNull(row.created_at) ?? "",
+  }
+}
+
+function requireSuperAdmin(admin: AdminSession): void {
+  if (admin.adminRole !== "super_admin") {
+    throw new ApiError(403, "forbidden")
+  }
+}
+
+function isInsufficientPrivilege(error: unknown): boolean {
+  if (
+    error &&
+    typeof error === "object" &&
+    (error as { code?: unknown }).code === "42501"
+  ) {
+    return true
+  }
+  return error instanceof Error && /permission denied/i.test(error.message)
+}
+
+async function runAuditDelete<T>(work: () => Promise<T>): Promise<T> {
+  try {
+    return await work()
+  } catch (error) {
+    if (isInsufficientPrivilege(error)) {
+      throw new ApiError(500, "delete_not_permitted")
+    }
+    throw error
+  }
+}
+
+async function listAdminAuditLogs(
+  db: Queryable,
+  url: URL
+): Promise<{
+  items: AdminAuditLog[]
+  total: number
+  page: number
+  limit: number
+}> {
+  const pagination = parsePagination(
+    url,
+    AUDIT_LOG_DEFAULT_LIMIT,
+    AUDIT_LOG_MAX_LIMIT
+  )
+  const whereValues: unknown[] = []
+  const clauses: string[] = []
+
+  const targetTable = parseStringParam(url, "target_table", 100)
+  if (targetTable !== null) {
+    const param = addParam(whereValues, targetTable)
+    clauses.push(`al.target_table = ${param}`)
+  }
+
+  const action = parseStringParam(url, "action", 100)
+  if (action !== null) {
+    const param = addParam(whereValues, action)
+    clauses.push(`al.action = ${param}`)
+  }
+
+  const search = parseSearch(url)
+  if (search !== null) {
+    const pattern = addParam(whereValues, `%${search}%`)
+    clauses.push(`(al.target_id ILIKE ${pattern} OR al.action ILIKE ${pattern})`)
+  }
+
+  const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : ""
+  const listValues = [...whereValues]
+  const limitParam = addParam(listValues, pagination.limit)
+  const offsetParam = addParam(listValues, pagination.offset)
+
+  const result = await db.query<Row>(
+    `
+      SELECT
+        al.id::text AS id,
+        al.actor_user_id::text AS actor_user_id,
+        u.display_name AS actor_name,
+        u.email AS actor_email,
+        al.action,
+        al.target_table,
+        al.target_id,
+        al.before_summary,
+        al.after_summary,
+        al.request_id,
+        al.created_at
+      FROM admin_audit_log al
+      LEFT JOIN public.app_users u ON u.id = al.actor_user_id
+      ${whereSql}
+      ORDER BY al.created_at DESC, al.id DESC
+      LIMIT ${limitParam} OFFSET ${offsetParam}
+    `,
+    listValues
+  )
+  const countResult = await db.query<Row>(
+    `
+      SELECT count(*)::int AS count
+      FROM admin_audit_log al
+      ${whereSql}
+    `,
+    whereValues
+  )
+  const total = resultCount(countResult.rows, result.rows.length)
+  const page = Math.floor(pagination.offset / pagination.limit) + 1
+  return {
+    items: result.rows.map(mapAuditLogRow),
+    total,
+    page,
+    limit: pagination.limit,
+  }
+}
+
+async function deleteAdminAuditLog(
+  db: Queryable,
+  id: string
+): Promise<number> {
+  return runAuditDelete(async () => {
+    const result = await db.query<Row>(
+      "DELETE FROM admin_audit_log WHERE id = $1::bigint",
+      [id]
+    )
+    return affectedCount(result)
+  })
+}
+
+async function deleteAdminAuditLogs(
+  db: Queryable,
+  ids: string[]
+): Promise<number> {
+  return runAuditDelete(async () => {
+    const result = await db.query<Row>(
+      "DELETE FROM admin_audit_log WHERE id = ANY($1::bigint[])",
+      [ids]
+    )
+    return affectedCount(result)
+  })
+}
+
+async function deleteAllAdminAuditLogs(db: Queryable): Promise<number> {
+  return runAuditDelete(async () => {
+    const result = await db.query<Row>("DELETE FROM admin_audit_log")
+    return affectedCount(result)
+  })
+}
+
+/* -------------------------------------------------------------------------- */
 /*                              Podcast queries                               */
 /* -------------------------------------------------------------------------- */
 
@@ -268,6 +478,13 @@ async function listAdminPodcasts(
         JOIN categories c_search ON c_search.uuid = pc_search.category_uuid
         WHERE pc_search.podcast_id = p.id
           AND c_search.name ILIKE ${pattern}
+      )
+      OR EXISTS (
+        SELECT 1
+        FROM podcast_platforms pp_search
+        JOIN platforms pf_search ON pf_search.uuid = pp_search.platform_id
+        WHERE pp_search.podcast_id = p.id
+          AND pf_search.name ILIKE ${pattern}
       )
     )`)
   }
@@ -337,6 +554,23 @@ async function insertPodcastCategoryLinks(
   expectAffected(result, categoryUuids.length)
 }
 
+async function insertPodcastPlatformLinks(
+  tx: Queryable,
+  podcastId: string,
+  platformIds: string[]
+): Promise<void> {
+  const result = await tx.query<Row>(
+    `
+      INSERT INTO podcast_platforms (podcast_id, platform_id)
+      SELECT $1::uuid, t.platform_id
+      FROM unnest($2::uuid[]) AS t(platform_id)
+      RETURNING podcast_id
+    `,
+    [podcastId, platformIds]
+  )
+  expectAffected(result, platformIds.length)
+}
+
 type CreatePodcastInput = z.infer<typeof createPodcastSchema>
 type UpdatePodcastInput = z.infer<typeof updatePodcastSchema>
 
@@ -352,18 +586,17 @@ async function createPodcastInTransaction(
   const insertResult = await tx.query<Row>(
     `
       INSERT INTO podcasts
-        (id, title, cover_art, cover_art_hint, audio_url,
+        (id, title, cover_art, audio_url,
          audio_sources, cover_art_sources, duration, created_at)
       VALUES
-        ($1::uuid, $2, $3, $4, $5,
-         $6::text[], $7::text[], $8, $9::timestamptz)
+        ($1::uuid, $2, $3, $4,
+         $5::text[], $6::text[], $7, $8::timestamptz)
       RETURNING id::text AS id
     `,
     [
       id,
       data.title,
       data.cover_art,
-      normalizeOptionalText(data.cover_art_hint),
       data.audio_url,
       data.audio_sources ?? [],
       data.cover_art_sources ?? [],
@@ -375,6 +608,7 @@ async function createPodcastInTransaction(
 
   await insertPodcastArtistLinks(tx, id, data.artist_uuids)
   await insertPodcastCategoryLinks(tx, id, data.category_uuids)
+  await insertPodcastPlatformLinks(tx, id, data.platform_ids)
 
   const created = await selectAdminPodcastById(tx, id)
   if (!created) throw new ApiError(500, "write_failed")
@@ -404,9 +638,6 @@ function buildPodcastAssignments(
 
   if (data.title !== undefined) add("title", data.title)
   if (data.cover_art !== undefined) add("cover_art", data.cover_art)
-  if (data.cover_art_hint !== undefined) {
-    add("cover_art_hint", normalizeOptionalText(data.cover_art_hint))
-  }
   if (data.audio_url !== undefined) add("audio_url", data.audio_url)
   if (data.audio_sources !== undefined) {
     add("audio_sources", data.audio_sources, "::text[]")
@@ -429,11 +660,19 @@ async function updatePodcastInTransaction(
   data: UpdatePodcastInput,
   requestId: string
 ): Promise<AdminPodcast> {
-  const values: unknown[] = []
-  const assignments = buildPodcastAssignments(data, values)
-  const hasFieldUpdates = assignments.length > 0
+  const hasFieldUpdates =
+    data.title !== undefined ||
+    data.cover_art !== undefined ||
+    data.audio_url !== undefined ||
+    data.audio_sources !== undefined ||
+    data.cover_art_sources !== undefined ||
+    data.duration !== undefined ||
+    (data.created_at !== undefined &&
+      parseOptionalDateToIso(data.created_at) !== null)
   const hasRelationUpdates =
-    data.artist_uuids !== undefined || data.category_uuids !== undefined
+    data.artist_uuids !== undefined ||
+    data.category_uuids !== undefined ||
+    data.platform_ids !== undefined
 
   if (!hasFieldUpdates && !hasRelationUpdates) {
     throw new ApiError(400, "invalid_request")
@@ -442,7 +681,43 @@ async function updatePodcastInTransaction(
   const before = await selectAdminPodcastById(tx, id)
   if (!before) throw new ApiError(404, "not_found")
 
-  if (hasFieldUpdates) {
+  const normalizedData: UpdatePodcastInput = { ...data }
+  if (data.audio_sources !== undefined) {
+    normalizedData.audio_sources =
+      normalizeMirrorUrlList(
+        data.audio_sources,
+        data.audio_url ?? before.audioUrl
+      ) ?? []
+  } else if (data.audio_url !== undefined) {
+    const cleaned =
+      normalizeMirrorUrlList(before.audioSources, data.audio_url) ?? []
+    if (!sameStringList(cleaned, before.audioSources)) {
+      normalizedData.audio_sources = cleaned
+    }
+  }
+  if (data.cover_art_sources !== undefined) {
+    normalizedData.cover_art_sources =
+      normalizeMirrorUrlList(
+        data.cover_art_sources,
+        data.cover_art ?? before.coverArt
+      ) ?? []
+  } else if (data.cover_art !== undefined) {
+    const cleaned =
+      normalizeMirrorUrlList(before.coverArtSources, data.cover_art) ?? []
+    if (!sameStringList(cleaned, before.coverArtSources)) {
+      normalizedData.cover_art_sources = cleaned
+    }
+  }
+
+  const values: unknown[] = []
+  const assignments = buildPodcastAssignments(normalizedData, values)
+  const hasNormalizedFieldUpdates = assignments.length > 0
+
+  if (!hasNormalizedFieldUpdates && !hasRelationUpdates) {
+    throw new ApiError(400, "invalid_request")
+  }
+
+  if (hasNormalizedFieldUpdates) {
     const idParam = addParam(values, id)
     const updateResult = await tx.query<Row>(
       `
@@ -456,22 +731,32 @@ async function updatePodcastInTransaction(
     expectAffected(updateResult, 1)
   }
 
-  if (data.artist_uuids !== undefined) {
+  if (normalizedData.artist_uuids !== undefined) {
     await tx.query("DELETE FROM podcast_artists WHERE podcast_id = $1::uuid", [
       id,
     ])
-    if (data.artist_uuids.length > 0) {
-      await insertPodcastArtistLinks(tx, id, data.artist_uuids)
+    if (normalizedData.artist_uuids.length > 0) {
+      await insertPodcastArtistLinks(tx, id, normalizedData.artist_uuids)
     }
   }
 
-  if (data.category_uuids !== undefined) {
+  if (normalizedData.category_uuids !== undefined) {
     await tx.query(
       "DELETE FROM podcast_categories WHERE podcast_id = $1::uuid",
       [id]
     )
-    if (data.category_uuids.length > 0) {
-      await insertPodcastCategoryLinks(tx, id, data.category_uuids)
+    if (normalizedData.category_uuids.length > 0) {
+      await insertPodcastCategoryLinks(tx, id, normalizedData.category_uuids)
+    }
+  }
+
+  if (normalizedData.platform_ids !== undefined) {
+    await tx.query(
+      "DELETE FROM podcast_platforms WHERE podcast_id = $1::uuid",
+      [id]
+    )
+    if (normalizedData.platform_ids.length > 0) {
+      await insertPodcastPlatformLinks(tx, id, normalizedData.platform_ids)
     }
   }
 
@@ -508,6 +793,9 @@ async function deletePodcastInTransaction(
     id,
   ])
   await tx.query("DELETE FROM podcast_categories WHERE podcast_id = $1::uuid", [
+    id,
+  ])
+  await tx.query("DELETE FROM podcast_platforms WHERE podcast_id = $1::uuid", [
     id,
   ])
   const deleteResult = await tx.query<Row>(
@@ -1002,6 +1290,8 @@ type CreateArtistInput = z.infer<typeof createArtistSchema>
 type UpdateArtistInput = z.infer<typeof updateArtistSchema>
 type CreateCategoryInput = z.infer<typeof createCategorySchema>
 type UpdateCategoryInput = z.infer<typeof updateCategorySchema>
+type CreatePlatformInput = z.infer<typeof createPlatformSchema>
+type UpdatePlatformInput = z.infer<typeof updatePlatformSchema>
 
 async function createTaxonomyInTransaction(
   tx: Queryable,
@@ -1047,7 +1337,7 @@ async function createTaxonomyInTransaction(
 }
 
 function buildTaxonomyAssignments(
-  data: UpdateArtistInput | UpdateCategoryInput,
+  data: UpdateArtistInput | UpdateCategoryInput | UpdatePlatformInput,
   values: unknown[]
 ): string[] {
   const assignments: string[] = []
@@ -1152,6 +1442,195 @@ async function deleteTaxonomyInTransaction(
 }
 
 /* -------------------------------------------------------------------------- */
+/*                              Platform queries                              */
+/* -------------------------------------------------------------------------- */
+
+const PLATFORM_SELECT_SQL = `
+  SELECT
+    t.uuid::text AS uuid,
+    t.name,
+    t.description,
+    t.image_url,
+    t.created_at
+  FROM platforms t
+`
+
+async function selectAdminPlatformById(
+  db: Queryable,
+  uuid: string
+): Promise<AdminPlatform | null> {
+  const result = await db.query<Row>(
+    `
+      ${PLATFORM_SELECT_SQL}
+      WHERE t.uuid = $1::uuid
+      LIMIT 1
+    `,
+    [uuid]
+  )
+  const row = result.rows[0]
+  return row ? mapAdminPlatform(row) : null
+}
+
+async function listAdminPlatforms(
+  db: Queryable,
+  url: URL
+): Promise<AdminListResult<AdminPlatform>> {
+  const query = parseAdminList(url, {
+    created_at: "t.created_at",
+    name: "t.name",
+  })
+  const whereValues: unknown[] = []
+  const clauses: string[] = []
+  if (query.search !== null) {
+    const pattern = addParam(whereValues, `%${query.search}%`)
+    clauses.push(`(t.name ILIKE ${pattern} OR t.description ILIKE ${pattern})`)
+  }
+  const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : ""
+  const listValues = [...whereValues]
+  const limitParam = addParam(listValues, query.pagination.limit)
+  const offsetParam = addParam(listValues, query.pagination.offset)
+  const direction = sortedDirection(query.orderBy)
+
+  const result = await db.query<Row>(
+    `
+      ${PLATFORM_SELECT_SQL}
+      ${whereSql}
+      ORDER BY ${query.orderBy}, t.uuid ${direction}
+      LIMIT ${limitParam} OFFSET ${offsetParam}
+    `,
+    listValues
+  )
+  const items = result.rows.map(mapAdminPlatform)
+  let count = items.length
+  if (query.pagination.paginated) {
+    const countResult = await db.query<Row>(
+      `
+        SELECT count(*)::int AS count
+        FROM platforms t
+        ${whereSql}
+      `,
+      whereValues
+    )
+    count = resultCount(countResult.rows, items.length)
+  }
+  return { items, count, paginated: query.pagination.paginated }
+}
+
+async function createPlatformInTransaction(
+  tx: Queryable,
+  admin: AdminSession,
+  data: CreatePlatformInput,
+  requestId: string
+): Promise<AdminPlatform> {
+  const uuid = data.uuid ?? randomUUID()
+  const createdAt =
+    parseOptionalDateToIso(data.created_at) ?? new Date().toISOString()
+  const insertResult = await tx.query<Row>(
+    `
+      INSERT INTO platforms
+        (uuid, name, description, image_url, created_at)
+      VALUES ($1::uuid, $2, $3, $4, $5::timestamptz)
+      RETURNING uuid::text AS uuid
+    `,
+    [
+      uuid,
+      data.name,
+      data.description ?? "",
+      data.image_url ? data.image_url : null,
+      createdAt,
+    ]
+  )
+  expectAffected(insertResult, 1)
+
+  const created = await selectAdminPlatformById(tx, uuid)
+  if (!created) throw new ApiError(500, "write_failed")
+  await appendAuditLog(
+    tx,
+    admin,
+    "create",
+    "platforms",
+    uuid,
+    null,
+    created,
+    requestId
+  )
+  return created
+}
+
+async function updatePlatformInTransaction(
+  tx: Queryable,
+  admin: AdminSession,
+  uuid: string,
+  data: UpdatePlatformInput,
+  requestId: string
+): Promise<AdminPlatform> {
+  const values: unknown[] = []
+  const assignments = buildTaxonomyAssignments(data, values)
+  if (assignments.length === 0) throw new ApiError(400, "invalid_request")
+
+  const before = await selectAdminPlatformById(tx, uuid)
+  if (!before) throw new ApiError(404, "not_found")
+
+  const idParam = addParam(values, uuid)
+  const updateResult = await tx.query<Row>(
+    `
+      UPDATE platforms
+      SET ${assignments.join(", ")}
+      WHERE uuid = ${idParam}::uuid
+      RETURNING uuid::text AS uuid
+    `,
+    values
+  )
+  expectAffected(updateResult, 1)
+
+  const after = await selectAdminPlatformById(tx, uuid)
+  if (!after) throw new ApiError(500, "write_failed")
+  await appendAuditLog(
+    tx,
+    admin,
+    "update",
+    "platforms",
+    uuid,
+    before,
+    after,
+    requestId
+  )
+  return after
+}
+
+async function deletePlatformInTransaction(
+  tx: Queryable,
+  admin: AdminSession,
+  uuid: string,
+  requestId: string
+): Promise<{ success: true; id: string }> {
+  const before = await selectAdminPlatformById(tx, uuid)
+  if (!before) throw new ApiError(404, "not_found")
+
+  const deleteResult = await tx.query<Row>(
+    `
+      DELETE FROM platforms
+      WHERE uuid = $1::uuid
+      RETURNING uuid::text AS uuid
+    `,
+    [uuid]
+  )
+  expectAffected(deleteResult, 1)
+
+  await appendAuditLog(
+    tx,
+    admin,
+    "delete",
+    "platforms",
+    uuid,
+    before,
+    null,
+    requestId
+  )
+  return { success: true, id: uuid }
+}
+
+/* -------------------------------------------------------------------------- */
 /*                                  Routing                                   */
 /* -------------------------------------------------------------------------- */
 
@@ -1167,7 +1646,8 @@ function parseAdminPath(segments: string[]): AdminPath {
     resource !== "podcasts" &&
     resource !== "playlists" &&
     resource !== "artists" &&
-    resource !== "categories"
+    resource !== "categories" &&
+    resource !== "platforms"
   ) {
     throw new ApiError(404, "not_found")
   }
@@ -1218,6 +1698,14 @@ async function routeAdminCollection(
         await listAdminPlaylists(db, url)
       )
     }
+    if (resource === "platforms") {
+      return listResponse(
+        request,
+        appOrigin,
+        "platforms",
+        await listAdminPlatforms(db, url)
+      )
+    }
     return listResponse(
       request,
       appOrigin,
@@ -1244,6 +1732,13 @@ async function routeAdminCollection(
     const data = parseBody(createPlaylistSchema, body)
     const created = await runTransaction((tx) =>
       createPlaylistInTransaction(tx, admin, data, requestId)
+    )
+    return jsonResponse(request, appOrigin, created, 201)
+  }
+  if (resource === "platforms") {
+    const data = parseBody(createPlatformSchema, body)
+    const created = await runTransaction((tx) =>
+      createPlatformInTransaction(tx, admin, data, requestId)
     )
     return jsonResponse(request, appOrigin, created, 201)
   }
@@ -1277,6 +1772,11 @@ async function routeAdminItem(
       if (!playlist) throw new ApiError(404, "not_found")
       return jsonResponse(request, appOrigin, playlist, 200)
     }
+    if (resource === "platforms") {
+      const platform = await selectAdminPlatformById(db, id)
+      if (!platform) throw new ApiError(404, "not_found")
+      return jsonResponse(request, appOrigin, platform, 200)
+    }
     const taxonomy = await selectAdminTaxonomyById(db, resource, id)
     if (!taxonomy) throw new ApiError(404, "not_found")
     return jsonResponse(request, appOrigin, taxonomy, 200)
@@ -1293,6 +1793,12 @@ async function routeAdminItem(
     if (resource === "playlists") {
       const result = await runTransaction((tx) =>
         deletePlaylistInTransaction(tx, admin, id, requestId)
+      )
+      return jsonResponse(request, appOrigin, result, 200)
+    }
+    if (resource === "platforms") {
+      const result = await runTransaction((tx) =>
+        deletePlatformInTransaction(tx, admin, id, requestId)
       )
       return jsonResponse(request, appOrigin, result, 200)
     }
@@ -1316,6 +1822,13 @@ async function routeAdminItem(
       const data = parseBody(updatePlaylistSchema, body)
       const updated = await runTransaction((tx) =>
         updatePlaylistInTransaction(tx, admin, id, data, requestId)
+      )
+      return jsonResponse(request, appOrigin, updated, 200)
+    }
+    if (resource === "platforms") {
+      const data = parseBody(updatePlatformSchema, body)
+      const updated = await runTransaction((tx) =>
+        updatePlatformInTransaction(tx, admin, id, data, requestId)
       )
       return jsonResponse(request, appOrigin, updated, 200)
     }
@@ -1355,6 +1868,64 @@ async function routePlaylistReorder(
   return jsonResponse(request, appOrigin, playlist, 200)
 }
 
+async function routeAdminAuditLogs(
+  request: Request,
+  appOrigin: string,
+  url: URL,
+  segments: string[],
+  db: Queryable,
+  admin: AdminSession
+): Promise<Response> {
+  // GET /api/admin/audit-logs
+  if (segments.length === 3) {
+    if (request.method === "GET") {
+      return jsonResponse(
+        request,
+        appOrigin,
+        await listAdminAuditLogs(db, url),
+        200
+      )
+    }
+    if (request.method === "DELETE") {
+      requireSuperAdmin(admin)
+      const body = await readJsonBody(request)
+      parseBody(deleteAllAuditLogsSchema, body)
+      // No audit entry is written for deleting audit logs.
+      const deletedCount = await deleteAllAdminAuditLogs(db)
+      return jsonResponse(request, appOrigin, { deletedCount }, 200)
+    }
+    return methodNotAllowed(request, appOrigin, "GET, DELETE, OPTIONS")
+  }
+
+  // POST /api/admin/audit-logs/bulk-delete
+  if (segments.length === 4 && segments[3] === "bulk-delete") {
+    if (request.method !== "POST") {
+      return methodNotAllowed(request, appOrigin, "POST, OPTIONS")
+    }
+    requireSuperAdmin(admin)
+    const body = await readJsonBody(request)
+    const data = parseBody(bulkDeleteAuditLogsSchema, body)
+    const ids = [...new Set(data.ids)]
+    const deletedCount = await deleteAdminAuditLogs(db, ids)
+    return jsonResponse(request, appOrigin, { deletedCount }, 200)
+  }
+
+  // DELETE /api/admin/audit-logs/:id
+  if (segments.length === 4) {
+    if (request.method !== "DELETE") {
+      return methodNotAllowed(request, appOrigin, "DELETE, OPTIONS")
+    }
+    requireSuperAdmin(admin)
+    const id = segments[3]
+    if (!isPositiveIntegerId(id)) throw new ApiError(400, "invalid_id")
+    const deletedCount = await deleteAdminAuditLog(db, id)
+    if (deletedCount === 0) throw new ApiError(404, "not_found")
+    return jsonResponse(request, appOrigin, { deletedCount, id }, 200)
+  }
+
+  throw new ApiError(404, "not_found")
+}
+
 export async function handleAdminRequest(
   request: Request,
   appOrigin: string,
@@ -1379,6 +1950,18 @@ export async function handleAdminRequest(
     if (segments[0] !== "api" || segments[1] !== "admin") {
       throw new ApiError(404, "not_found")
     }
+
+    if (segments[2] === "audit-logs") {
+      return await routeAdminAuditLogs(
+        request,
+        appOrigin,
+        url,
+        segments,
+        db,
+        admin
+      )
+    }
+
     const path = parseAdminPath(segments)
     const runTransaction = buildTransactionRunner(db, options)
 

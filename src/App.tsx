@@ -8,7 +8,6 @@ import { PodcastProvider } from "@/context/PodcastContext";
 import { PlayerProvider, usePlayer } from "@/context/PlayerContext";
 import { PlaylistProvider } from "@/context/PlaylistContext";
 import { UserProvider } from "@/context/UserContext";
-import { ThemeProvider } from "@/context/ThemeContext";
 
 // Home is eager because it is the landing page. Everything else is split so
 // a visitor only downloads what they actually open — the admin panel and the
@@ -21,6 +20,7 @@ const Profile = lazy(() => import("@/pages/Profile"));
 const Downloads = lazy(() => import("@/pages/Downloads"));
 const Artists = lazy(() => import("@/pages/Artists"));
 const ArtistDetails = lazy(() => import("@/pages/ArtistDetails"));
+const PlatformDetails = lazy(() => import("@/pages/PlatformDetails"));
 const Categories = lazy(() => import("@/pages/Categories"));
 const CategoryDetails = lazy(() => import("@/pages/CategoryDetails"));
 const PlaylistDetails = lazy(() => import("@/pages/PlaylistDetails"));
@@ -59,8 +59,7 @@ const RoutePage = ({ children }: { children: ReactNode }) => {
         // Only when nothing is playing does the bottom navigation need clearing,
         // and it is taller than a plain 64px on a notched phone. Mobile-only
         // (the bar itself is md:hidden): useIsMobile rather than a responsive
-        // class, because tailwind's content globs don't scan this file, so a
-        // pb-[var(...)] class here would never be generated.
+        // class, because the rule applies only while there is no player.
         style={!currentTrack && isMobile ? { paddingBottom: "var(--bottom-nav-height)" } : undefined}
       >
         <Suspense fallback={<RouteFallback />}>{children}</Suspense>
@@ -84,8 +83,7 @@ const NotFound = () => (
 
 export default function App() {
   return (
-    <ThemeProvider>
-      <UserProvider>
+    <UserProvider>
         <PodcastProvider>
           <PlaylistProvider>
             <PlayerProvider>
@@ -98,6 +96,7 @@ export default function App() {
                 <Route path="/downloads" element={<RoutePage><Downloads /></RoutePage>} />
                 <Route path="/artists" element={<RoutePage><Artists /></RoutePage>} />
                 <Route path="/artists/:artistName" element={<RoutePage><ArtistDetails /></RoutePage>} />
+                <Route path="/platforms/:platformName" element={<RoutePage><PlatformDetails /></RoutePage>} />
                 <Route path="/categories" element={<RoutePage><Categories /></RoutePage>} />
                 <Route path="/categories/:categoryName" element={<RoutePage><CategoryDetails /></RoutePage>} />
                 <Route path="/playlists/:playlistId" element={<RoutePage><PlaylistDetails /></RoutePage>} />
@@ -114,6 +113,5 @@ export default function App() {
           </PlaylistProvider>
         </PodcastProvider>
       </UserProvider>
-    </ThemeProvider>
   );
 }

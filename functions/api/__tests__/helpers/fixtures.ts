@@ -15,6 +15,8 @@ export const ARTIST_A = "22222222-2222-4222-8222-222222222221"
 export const ARTIST_FUTURE = "22222222-2222-4222-8222-222222222222"
 export const CATEGORY_A = "33333333-3333-4333-8333-333333333331"
 export const CATEGORY_FUTURE = "33333333-3333-4333-8333-333333333332"
+export const PLATFORM_A = "55555555-5555-4555-8555-555555555551"
+export const PLATFORM_FUTURE = "55555555-5555-4555-8555-555555555552"
 export const PODCAST_A = "44444444-4444-4444-8444-444444444441"
 export const PODCAST_B = "44444444-4444-4444-8444-444444444442"
 export const PODCAST_FUTURE = "44444444-4444-4444-8444-444444444443"
@@ -47,7 +49,6 @@ export function podcastRecord(
     id,
     title,
     cover_art: "https://cdn.example.test/cover.jpg",
-    cover_art_hint: "cover hint",
     audio_url: "https://cdn.example.test/audio.mp3",
     audio_sources: ["https://cdn.example.test/audio.mp3"],
     cover_art_sources: ["https://cdn.example.test/cover.jpg"],
@@ -95,6 +96,10 @@ export function createCatalogueState(): FakeState {
     taxonomyRecord(CATEGORY_A, "Category A", PAST),
     taxonomyRecord(CATEGORY_FUTURE, "Category Future", FUTURE)
   )
+  state.platforms.push(
+    taxonomyRecord(PLATFORM_A, "Platform A", PAST),
+    taxonomyRecord(PLATFORM_FUTURE, "Platform Future", FUTURE)
+  )
   state.podcasts.push(
     podcastRecord(PODCAST_A, "Episode A", PAST),
     podcastRecord(PODCAST_B, "Episode B", PAST),
@@ -111,6 +116,12 @@ export function createCatalogueState(): FakeState {
     { podcast_id: PODCAST_A, category_uuid: CATEGORY_FUTURE },
     { podcast_id: PODCAST_B, category_uuid: CATEGORY_A },
     { podcast_id: PODCAST_FUTURE, category_uuid: CATEGORY_A }
+  )
+  state.podcastPlatforms.push(
+    { podcast_id: PODCAST_A, platform_id: PLATFORM_A },
+    { podcast_id: PODCAST_A, platform_id: PLATFORM_FUTURE },
+    { podcast_id: PODCAST_B, platform_id: PLATFORM_A },
+    { podcast_id: PODCAST_FUTURE, platform_id: PLATFORM_A }
   )
   state.playlists.push(
     playlistRecord(PLAYLIST_A, "Playlist A", PAST),

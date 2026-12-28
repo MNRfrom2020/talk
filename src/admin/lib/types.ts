@@ -6,8 +6,9 @@ export type Podcast = {
   artist_uuids: string[];
   categories: string[];
   category_uuids: string[];
+  platforms: string[];
+  platform_ids: string[];
   coverArt: string;
-  coverArtHint: string;
   audioUrl: string;
   /** Length in seconds, read once from the file metadata. Null until scanned. */
   duration: number | null;
@@ -42,6 +43,28 @@ export type Category = {
   image_url?: string | null;
   created_at: string;
   podcast_count: number;
+};
+
+export type Platform = {
+  uuid: string;
+  name: string;
+  description?: string | null;
+  image_url?: string | null;
+  created_at: string;
+};
+
+export type AuditLog = {
+  id: string;
+  actor_user_id: string | null;
+  actor_name: string | null;
+  actor_email: string | null;
+  action: string;
+  target_table: string;
+  target_id: string;
+  before_summary: unknown;
+  after_summary: unknown;
+  request_id: string | null;
+  created_at: string;
 };
 
 export type Admin = {

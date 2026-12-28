@@ -24,7 +24,7 @@ export default function ResumePlayButton() {
         >
           <Button
             size="icon"
-            className="h-16 w-16 rounded-full bg-accent text-accent-foreground shadow-2xl hover:bg-accent/90"
+            className="h-16 w-16 rounded-full bg-primary text-primary-foreground shadow-2xl hover:bg-primary-hover"
             onClick={(e) => {
                 e.stopPropagation();
                 togglePlay();

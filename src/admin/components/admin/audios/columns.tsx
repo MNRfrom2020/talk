@@ -26,6 +26,8 @@ import {
 import type { Podcast } from "@admin/lib/types";
 import { deletePodcast } from "@admin/lib/actions";
 import { useToast } from "@admin/hooks/use-toast";
+import { formatPodcastCredits } from "@/lib/format";
+import { formatDuration } from "@/lib/utils";
 
 export const CellActions = ({
   row,
@@ -120,6 +122,7 @@ export const columns: ColumnDef<Podcast>[] = [
     },
     cell: ({ row }) => {
       const podcast = row.original;
+      const credits = formatPodcastCredits(podcast.artist, podcast.platforms);
       return (
         <div className="flex items-center gap-4">
           <img
@@ -129,10 +132,10 @@ export const columns: ColumnDef<Podcast>[] = [
             height={40}
             className="h-10 w-10 rounded-md object-cover"
           />
-          <div className="flex-1 truncate">
-            <div className="font-medium truncate">{podcast.title}</div>
-            <div className="text-xs text-muted-foreground truncate">
-              {podcast.artist.join(", ")}
+          <div className="min-w-0 flex-1">
+            <div className="truncate font-medium">{podcast.title}</div>
+            <div className="min-w-0 truncate text-xs text-muted-foreground">
+              {credits}
             </div>
           </div>
         </div>
@@ -145,6 +148,18 @@ export const columns: ColumnDef<Podcast>[] = [
     cell: ({ row }) => {
       const categories = row.getValue("categories") as string[];
       return <div className="truncate">{categories.join(", ")}</div>;
+    },
+  },
+  {
+    accessorKey: "duration",
+    header: () => <div className="text-right">Duration</div>,
+    cell: ({ row }) => {
+      const duration = formatDuration(row.original.duration);
+      return (
+        <div className="text-right font-medium tabular-nums">
+          {duration ?? ""}
+        </div>
+      );
     },
   },
   {

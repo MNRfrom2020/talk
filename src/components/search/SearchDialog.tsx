@@ -42,6 +42,7 @@ import {
 import { CreatePlaylistDialog } from "@/components/playlists/CreatePlaylistDialog";
 import { usePlaylist } from "@/context/PlaylistContext";
 import { cn } from "@/lib/utils";
+import { formatPodcastCredits } from "@/lib/format";
 import { useUser } from "@/context/UserContext";
 import SearchResultsSkeleton from "@/components/skeletons/SearchResultsSkeleton";
 
@@ -89,6 +90,11 @@ const SearchResultItem = ({
     });
   };
 
+  const creditsText = formatPodcastCredits(
+    podcast.artist,
+    podcast.platforms,
+  );
+
   return (
     <motion.li
       layout
@@ -105,13 +111,13 @@ const SearchResultItem = ({
               width={56}
               height={56}
             />
-      <div className="flex-1 overflow-hidden">
+      <div className="min-w-0 flex-1 overflow-hidden">
         <h3 className="truncate font-semibold">{podcast.title}</h3>
-        <p className="truncate text-sm text-muted-foreground">
-          {Array.isArray(podcast.artist)
-            ? podcast.artist.join(", ")
-            : podcast.artist || "Unknown Artist"}
-        </p>
+        {creditsText ? (
+          <p className="min-w-0 truncate text-sm text-muted-foreground">
+            {creditsText}
+          </p>
+        ) : null}
       </div>
       <div className="flex items-center gap-1">
         <Button
@@ -232,8 +238,7 @@ export function SearchDialog({ children }: { children: ReactNode }) {
           artistMatch ||
           podcast.categories.some((cat: any) =>
             cat.toLowerCase().includes(lowerCaseQuery),
-          ) ||
-          podcast.coverArtHint.toLowerCase().includes(lowerCaseQuery)
+          )
         );
       });
       setSearchResults(results);

@@ -27,7 +27,7 @@ export function DisclaimerDialog({ children }: { children: ReactNode }) {
             অসুবিধা থাকলে অনুগ্রহ করে আমাদের সাথে যোগাযোগ করুন:{" "}
             <a
               href="mailto:mail@mnr.world"
-              className="text-accent hover:underline"
+              className="text-primary hover:underline"
             >
               mail@mnr.world
             </a>

@@ -45,6 +45,7 @@ import { apiClient } from "@/lib/api-client";
 import PlaylistAudioGrid from "@/components/playlists/PlaylistAudioGrid";
 import PodcastGridSkeleton from "@/components/skeletons/PodcastGridSkeleton";
 import PlaylistDetailsSkeleton from "@/components/skeletons/PlaylistDetailsSkeleton";
+import CatalogueErrorState from "@/components/CatalogueErrorState";
 
 const PODCASTS_PER_PAGE = 20;
 
@@ -70,6 +71,9 @@ const PlaylistPage = () => {
 
   const [playlist, setPlaylist] = React.useState<any>(contextPlaylist);
   const [isPlaylistLoading, setIsPlaylistLoading] = React.useState(!contextPlaylist);
+  const [playlistError, setPlaylistError] = React.useState(false);
+  const [playlistRetry, setPlaylistRetry] = React.useState(0);
+  const [podcastsError, setPodcastsError] = React.useState(false);
 
   // A playlist's serial order is meaningful: 1, 2, 3... is the order the
   // curator (or the user) arranged. It must be what you see on open.
@@ -99,33 +103,48 @@ const PlaylistPage = () => {
   React.useEffect(() => {
     if (contextPlaylist) {
       setPlaylist(contextPlaylist);
+      setPlaylistError(false);
       setIsPlaylistLoading(false);
     } else if (playlistId) {
+      let cancelled = false;
       setIsPlaylistLoading(true);
+      setPlaylistError(false);
       apiClient.get("playlists.php", { action: "get", id: playlistId })
         .then((data) => {
+          if (cancelled) return;
           if (data && !data.error) {
             setPlaylist(data);
+          } else {
+            setPlaylistError(true);
           }
         })
         .catch((err) => {
+          if (cancelled) return;
           console.warn("Offline: failed to fetch playlist from API, checking local cache", err);
+          let found = false;
           const cached = localStorage.getItem("podcast_playlists_all_offline_cache");
           if (cached) {
             try {
               const playlists = JSON.parse(cached);
-              const found = playlists.find((p: any) => String(p.id) === String(playlistId));
-              if (found) {
-                setPlaylist(found);
+              const match = playlists.find((p: any) => String(p.id) === String(playlistId));
+              if (match) {
+                found = true;
+                setPlaylist(match);
               }
             } catch (e) {
               console.error("Failed to parse cached playlists", e);
             }
           }
+          if (!found) setPlaylistError(true);
         })
-        .finally(() => setIsPlaylistLoading(false));
+        .finally(() => {
+          if (!cancelled) setIsPlaylistLoading(false);
+        });
+      return () => {
+        cancelled = true;
+      };
     }
-  }, [contextPlaylist, playlistId]);
+  }, [contextPlaylist, playlistId, playlistRetry]);
 
   const playlistPodcastIdsStr = React.useMemo(
     () => (playlist?.podcast_ids || playlist?.podcastIds || []).join(","),
@@ -150,11 +169,13 @@ const PlaylistPage = () => {
     if (idsArray.length === 0) {
       setPodcasts([]);
       setHasMore(false);
+      setPodcastsError(false);
       setIsLoading(false);
       return;
     }
 
     setIsLoading(true);
+    setPodcastsError(false);
     try {
       // Both kinds of playlist go through the same path. `podcast_ids` is
       // already sorted by sort_order (see mapPlaylistRow in api-client).
@@ -189,7 +210,9 @@ const PlaylistPage = () => {
         const filtered = downloaded.filter((p) => playlistIds.has(String(p.id)));
         setPodcasts(filtered);
         setHasMore(false);
+        if (filtered.length === 0) setPodcastsError(true);
       } catch (innerError) {
+        setPodcastsError(true);
         console.error("Failed to load downloaded podcasts for playlist:", innerError);
       }
     } finally {
@@ -444,6 +467,34 @@ const PlaylistPage = () => {
     );
   }
 
+  if (!playlist && playlistError) {
+    return (
+      <SidebarProvider>
+        <div className="flex h-screen flex-col bg-background">
+          <MobileHeader />
+          <div className="flex flex-1 overflow-hidden">
+            <AppSidebar />
+            <SidebarInset className="flex flex-1 flex-col items-center justify-center p-4">
+              <CatalogueErrorState
+                title="Could not load this playlist"
+                message="The server did not answer in time. Check your connection and try again."
+                onRetry={() => {
+                  setPlaylistError(false);
+                  setPlaylistRetry((value) => value + 1);
+                }}
+              />
+            </SidebarInset>
+          </div>
+          <AnimatePresence>
+            <Player />
+          </AnimatePresence>
+          <ResumePlayButton />
+          {!isExpanded && <BottomNavBar />}
+        </div>
+      </SidebarProvider>
+    );
+  }
+
   if (!playlist) {
     return (
       <SidebarProvider>
@@ -563,6 +614,11 @@ const PlaylistPage = () => {
                 </div>
                 {isLoading && podcasts.length === 0 ? (
                   <PodcastGridSkeleton count={12} className="pb-4 md:pb-8" />
+                ) : podcastsError && podcasts.length === 0 ? (
+                  <CatalogueErrorState
+                    title="Could not load these audios"
+                    onRetry={() => void fetchPlaylistPodcasts(0)}
+                  />
                 ) : podcastsInPlaylist.length > 0 ? (
                   <>
                     {sortOrder === "custom" && !isPredefined ? (

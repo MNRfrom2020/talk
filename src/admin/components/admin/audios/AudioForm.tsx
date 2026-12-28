@@ -1,5 +1,3 @@
-
-
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
@@ -10,7 +8,6 @@ import { Button } from "@admin/components/ui/button";
 import {
   Form,
   FormControl,
-  FormDescription,
   FormField,
   FormItem,
   FormLabel,
@@ -19,49 +16,47 @@ import {
 import { Input } from "@admin/components/ui/input";
 import { useToast } from "@admin/hooks/use-toast";
 import { createPodcast, updatePodcast } from "@admin/lib/actions";
-import type { Artist, Category, Podcast } from "@admin/lib/types";
+import { hasMirrorErrors, normalizeMirrorUrls } from "@admin/lib/mirrorUrls";
+import type { Artist, Category, Platform, Podcast } from "@admin/lib/types";
 import { ScrollArea } from "@admin/components/ui/scroll-area";
 import { Checkbox } from "@admin/components/ui/checkbox";
-import { Textarea } from "@admin/components/ui/textarea";
+import MirrorUrlList from "./MirrorUrlList";
 
 const PodcastFormSchema = z.object({
   id: z.string().optional(),
   title: z.string().min(1, "Title is required"),
   artist_uuids: z.array(z.string()).min(1, "Artist is required"),
+  platform_ids: z.array(z.string()).min(1, "Platform is required"),
   category_uuids: z.array(z.string()).min(1, "Categories are required"),
   cover_art: z.string().url("Must be a valid URL"),
-  cover_art_hint: z.string().optional().or(z.literal("")),
   audio_url: z.string().url("Must be a valid URL"),
-  // One mirror per line. Kept as a string so the admin can paste freely and
-  // it is validated as a whole on submit.
-  audio_sources: z.string().optional().or(z.literal("")),
-  cover_art_sources: z.string().optional().or(z.literal("")),
+  audio_sources: z.array(z.string()),
+  cover_art_sources: z.array(z.string()),
   created_at: z.string().optional(),
 });
 
 type PodcastFormValues = z.infer<typeof PodcastFormSchema>;
 
-/**
- * What the actions layer expects: the two mirror fields arrive as arrays there,
- * while the form itself works with the raw textarea strings.
- */
-type PodcastSubmitValues = Omit<PodcastFormValues, "audio_sources" | "cover_art_sources"> & {
-  audio_sources?: string[];
-  cover_art_sources?: string[];
-};
-
 interface AudioFormProps {
   podcast: Podcast | null;
   artists?: Artist[];
   categories?: Category[];
+  platforms?: Platform[];
   onClose: () => void;
 }
 
-export default function AudioForm({ podcast, artists = [], categories = [], onClose }: AudioFormProps) {
+export default function AudioForm({
+  podcast,
+  artists = [],
+  categories = [],
+  platforms = [],
+  onClose,
+}: AudioFormProps) {
   const { toast } = useToast();
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [artistSearch, setArtistSearch] = useState("");
   const [categorySearch, setCategorySearch] = useState("");
+  const [platformSearch, setPlatformSearch] = useState("");
 
   const getFormattedDate = (dateString?: string) => {
     if (!dateString) return "";
@@ -73,16 +68,16 @@ export default function AudioForm({ podcast, artists = [], categories = [], onCl
     }
   };
 
-  const defaultValues = {
+  const defaultValues: PodcastFormValues = {
       id: podcast?.id || undefined,
       title: podcast?.title || "",
       artist_uuids: podcast?.artist_uuids || [],
+      platform_ids: podcast?.platform_ids || [],
       category_uuids: podcast?.category_uuids || [],
       cover_art: podcast?.coverArt || "",
-      cover_art_hint: podcast?.coverArtHint || "",
       audio_url: podcast?.audioUrl || "",
-      audio_sources: (podcast?.audioSources || []).join("\n"),
-      cover_art_sources: (podcast?.coverArtSources || []).join("\n"),
+      audio_sources: [...(podcast?.audioSources || [])],
+      cover_art_sources: [...(podcast?.coverArtSources || [])],
       created_at: getFormattedDate(podcast?.created_at),
     };
 
@@ -90,97 +85,69 @@ export default function AudioForm({ podcast, artists = [], categories = [], onCl
     resolver: zodResolver(PodcastFormSchema),
     defaultValues,
   });
-  
-/**
- * Turns the pasted textarea into a validated array of URLs.
- *
- * Accepts several links on one line, comma or space separated, because that is
- * how links arrive when copied out of a spreadsheet or a database grid. Splitting
- * on those separators is what stops a comma-joined pair being stored as one
- * unopenable "URL" — that silently cost a download before.
- *
- * Each candidate is then parsed as a real URL, so a typo cannot be saved as if
- * it worked. Nothing is stored until every line is understood; otherwise the
- * admin is told which entry was rejected rather than which mirror silently
- * became dead.
- */
-function parseSourceLines(input: string | undefined, label: string): string[] {
-  const candidates = (input ?? "")
-    .split(/[\s,]+/)
-    .map((entry) => entry.trim())
-    .filter(Boolean);
 
-  const seen = new Set<string>();
-  const result: string[] = [];
-
-  for (const entry of candidates) {
-    if (seen.has(entry)) continue;
-
-    let parsed: URL;
-    try {
-      parsed = new URL(entry);
-    } catch {
-      toast({
-        variant: "destructive",
-        title: `ভুল ${label} লিংক`,
-        description: `"${entry}" — এটি সম্পূর্ণ লিংক নয়।`,
-      });
-      throw new Error("invalid source link");
-    }
-
-    // A URL parses happily as "https://" with nothing after it, and a query
-    // string legitimately contains commas, so the scheme and host are checked
-    // on their own.
-    if (parsed.protocol !== "https:" || !parsed.hostname.includes(".")) {
-      toast({
-        variant: "destructive",
-        title: `ভুল ${label} লিংক`,
-        description: `"${entry}" — এটি সম্পূর্ণ https:// লিংক নয়।`,
-      });
-      throw new Error("invalid source link");
-    }
-
-    seen.add(entry);
-    result.push(entry);
-  }
-
-  return result;
-}
-
-  const { formState: { dirtyFields } } = form;
+  const coverArtValue = form.watch("cover_art");
+  const audioUrlValue = form.watch("audio_url");
 
   useEffect(() => {
     form.reset(defaultValues);
   }, [podcast, form]);
 
-
   async function onSubmit(rawValues: PodcastFormValues) {
-    setIsSubmitting(true);
+    const hasCoverMirrorErrors = hasMirrorErrors(
+      rawValues.cover_art_sources,
+      rawValues.cover_art,
+      "Cover Art URL",
+    );
+    const hasAudioMirrorErrors = hasMirrorErrors(
+      rawValues.audio_sources,
+      rawValues.audio_url,
+      "Audio URL",
+    );
 
-    // The textarea fields are a convenience for pasting; the database stores
-    // a clean array, so split and validate here rather than trusting input.
-    const values: PodcastSubmitValues = {
+    if (hasCoverMirrorErrors || hasAudioMirrorErrors) {
+      toast({
+        variant: "destructive",
+        title: "Invalid mirror URLs",
+        description: "Fix or remove the highlighted mirror rows before saving.",
+      });
+      return;
+    }
+
+    const primaryCoverArt = rawValues.cover_art.trim();
+    const primaryAudioUrl = rawValues.audio_url.trim();
+    const values: PodcastFormValues = {
       ...rawValues,
-      audio_sources: parseSourceLines(rawValues.audio_sources, "audio"),
-      cover_art_sources: parseSourceLines(rawValues.cover_art_sources, "cover"),
+      audio_sources: normalizeMirrorUrls(rawValues.audio_sources).filter(
+        (value) => value !== primaryAudioUrl,
+      ),
+      cover_art_sources: normalizeMirrorUrls(rawValues.cover_art_sources).filter(
+        (value) => value !== primaryCoverArt,
+      ),
     };
+
+    setIsSubmitting(true);
 
     let result;
     if (podcast?.id) {
-       const changedValues: Partial<PodcastSubmitValues> = Object.keys(dirtyFields).reduce((acc, key) => {
-        const fieldKey = key as keyof PodcastSubmitValues;
-        if (dirtyFields[fieldKey as keyof typeof dirtyFields]) {
-            (acc as any)[fieldKey] = values[fieldKey];
-        }
-        return acc;
-      }, {});
-      
+      const changedValues: Partial<PodcastFormValues> = {};
+      const dirtyFields = form.formState.dirtyFields;
+      for (const key of Object.keys(dirtyFields) as Array<
+        keyof PodcastFormValues
+      >) {
+        if (!dirtyFields[key]) continue;
+        Object.assign(changedValues, { [key]: values[key] });
+      }
+
       if (Object.keys(changedValues).length === 0) {
-        toast({ title: "No Changes", description: "You haven't changed any fields." });
+        toast({
+          title: "No Changes",
+          description: "You haven't changed any fields.",
+        });
         setIsSubmitting(false);
         return;
       }
-      
+
       result = await updatePodcast(podcast.id, changedValues);
     } else {
       result = await createPodcast(values);
@@ -262,9 +229,47 @@ function parseSourceLines(input: string | undefined, label: string): string[] {
                     ))}
                 </div>
               </ScrollArea>
-              <FormDescription>
-                Select linked artists from the `artists` table.
-              </FormDescription>
+              <FormMessage />
+            </FormItem>
+          )}
+        />
+        <FormField
+          control={form.control}
+          name="platform_ids"
+          render={({ field }) => (
+            <FormItem>
+              <FormLabel>Platform(s)</FormLabel>
+              <Input
+                placeholder="Search platforms..."
+                value={platformSearch}
+                onChange={(e) => setPlatformSearch(e.target.value)}
+              />
+              <ScrollArea className="h-40 rounded-md border p-2">
+                <div className="space-y-2">
+                  {platforms
+                    .filter((platform) =>
+                      platform.name.toLowerCase().includes(platformSearch.toLowerCase()),
+                    )
+                    .map((platform) => (
+                      <label
+                        key={platform.uuid}
+                        className="flex items-center gap-3 rounded-md p-2 hover:bg-muted"
+                      >
+                        <Checkbox
+                          checked={field.value?.includes(platform.uuid)}
+                          onCheckedChange={(checked) =>
+                            checked
+                              ? field.onChange([...(field.value || []), platform.uuid])
+                              : field.onChange(
+                                  (field.value || []).filter((value) => value !== platform.uuid),
+                                )
+                          }
+                        />
+                        <span className="text-sm">{platform.name}</span>
+                      </label>
+                    ))}
+                </div>
+              </ScrollArea>
               <FormMessage />
             </FormItem>
           )}
@@ -306,9 +311,6 @@ function parseSourceLines(input: string | undefined, label: string): string[] {
                     ))}
                 </div>
               </ScrollArea>
-              <FormDescription>
-                Select linked categories from the `categories` table.
-              </FormDescription>
               <FormMessage />
             </FormItem>
           )}
@@ -328,13 +330,16 @@ function parseSourceLines(input: string | undefined, label: string): string[] {
         />
         <FormField
           control={form.control}
-          name="cover_art_hint"
+          name="cover_art_sources"
           render={({ field }) => (
             <FormItem>
-              <FormLabel>Cover Art Hint</FormLabel>
-              <FormControl>
-                <Input placeholder="e.g., 'abstract design'" {...field} />
-              </FormControl>
+              <FormLabel>Alternate Cover Mirrors</FormLabel>
+              <MirrorUrlList
+                value={field.value ?? []}
+                onChange={field.onChange}
+                primaryUrl={coverArtValue}
+                primaryLabel="Cover Art URL"
+              />
               <FormMessage />
             </FormItem>
           )}
@@ -358,32 +363,12 @@ function parseSourceLines(input: string | undefined, label: string): string[] {
           render={({ field }) => (
             <FormItem>
               <FormLabel>Alternate Audio Mirrors</FormLabel>
-              <FormControl>
-                <Textarea
-                  placeholder={"https://mirror.example.com/ep.mp3\nhttps://another.example.com/ep.mp3"}
-                  rows={3}
-                  {...field}
-                />
-              </FormControl>
-              <FormDescription>
-                One URL per line. Tried in order when the main audio fails, so
-                a dead link does not cost you the episode. archive.org is slow
-                and gets extra time automatically.
-              </FormDescription>
-              <FormMessage />
-            </FormItem>
-          )}
-        />
-        <FormField
-          control={form.control}
-          name="cover_art_sources"
-          render={({ field }) => (
-            <FormItem>
-              <FormLabel>Alternate Cover Mirrors</FormLabel>
-              <FormControl>
-                <Textarea placeholder={"https://example.com/cover.png"} rows={3} {...field} />
-              </FormControl>
-              <FormDescription>One image URL per line, tried in order.</FormDescription>
+              <MirrorUrlList
+                value={field.value ?? []}
+                onChange={field.onChange}
+                primaryUrl={audioUrlValue}
+                primaryLabel="Audio URL"
+              />
               <FormMessage />
             </FormItem>
           )}
@@ -397,9 +382,6 @@ function parseSourceLines(input: string | undefined, label: string): string[] {
               <FormControl>
                 <Input type="datetime-local" {...field} />
               </FormControl>
-              <FormDescription>
-                This field is for display and sorting. It does not change automatically on edit.
-              </FormDescription>
               <FormMessage />
             </FormItem>
           )}

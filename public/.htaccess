@@ -33,7 +33,7 @@ Options -Indexes
     # to the Neon Function). If the API is served from a separate Neon
     # Function origin, add that exact origin to connect-src, for example:
     #   connect-src 'self' https://<your-neon-function-origin> ...
-    Header always set Content-Security-Policy "default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data:; img-src 'self' data: https:; media-src 'self' blob: https:; connect-src 'self' https://id.mnr.bd https://accounts.google.com https://www.googleapis.com https://archive.org https://*.archive.org https://gitlab.com https://raw.githubusercontent.com https://*.githubusercontent.com https://cdn.jsdelivr.net; frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self' https://id.mnr.bd"
+    Header always set Content-Security-Policy "default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: https:; media-src 'self' blob: https:; connect-src 'self' https://id.mnr.bd https://accounts.google.com https://www.googleapis.com https://archive.org https://*.archive.org https://gitlab.com https://raw.githubusercontent.com https://*.githubusercontent.com https://cdn.jsdelivr.net; frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self' https://id.mnr.bd"
 </IfModule>
 
 # Protect sensitive environment and configuration files

@@ -20,6 +20,8 @@ interface PodcastContextType {
   podcasts: Podcast[]; // Serves as cache or "Recently Added" list
   metadata: PodcastMetadata | null;
   isLoading: boolean;
+  error: string | null;
+  reload: () => void;
   addPodcast: (podcast: Omit<Podcast, "id">) => void;
   fetchPodcasts: (params?: { action?: string; category?: string; artist?: string; playlist_id?: string; podcast_ids?: string | string[]; limit?: number; offset?: number }) => Promise<Podcast[]>;
 }
@@ -49,13 +51,13 @@ const mapPodcast = (item: any): Podcast => ({
   id: String(item.id),
   title: item.title ?? "",
   coverArt: item.coverArt ?? item.cover_art ?? "",
-  coverArtHint: item.coverArtHint ?? item.cover_art_hint ?? "",
   audioUrl: item.audioUrl ?? item.audio_url ?? "",
   audioSources: toSourceList(item.audioSources ?? item.audio_sources),
   coverArtSources: toSourceList(item.coverArtSources ?? item.cover_art_sources),
   duration: typeof item.duration === "number" ? item.duration : null,
   created_at: item.created_at ?? "",
   artist: Array.isArray(item.artist) ? item.artist : [],
+  platforms: Array.isArray(item.platforms) ? item.platforms : [],
   categories: Array.isArray(item.categories) ? item.categories : [],
 });
 
@@ -64,6 +66,14 @@ export const PodcastProvider = ({ children }: { children: ReactNode }) => {
   const [podcasts, setPodcasts] = useState<Podcast[]>([]);
   const [metadata, setMetadata] = useState<PodcastMetadata | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [reloadToken, setReloadToken] = useState(0);
+
+  const reload = useCallback(() => {
+    setError(null);
+    setIsLoading(true);
+    setReloadToken((token) => token + 1);
+  }, []);
 
   const fetchPodcasts = async (params: {
     action?: string;
@@ -105,13 +115,18 @@ export const PodcastProvider = ({ children }: { children: ReactNode }) => {
   useEffect(() => {
     if (userLoading) return;
 
+    let cancelled = false;
+
     const initData = async () => {
       setIsLoading(true);
+      setError(null);
       try {
         const [categoriesData, artistsData] = await Promise.all([
           apiClient.get("categories.php", { action: "list" }),
           apiClient.get("artists.php", { action: "list" }),
         ]);
+
+        if (cancelled) return;
 
         setMetadata({
           artists: (artistsData || []).map((artist: any) => artist.name).filter(Boolean),
@@ -120,18 +135,25 @@ export const PodcastProvider = ({ children }: { children: ReactNode }) => {
 
         // Fetch initial "Recently Added" list (first page) ordered by created_at DESC
         const initialPodcasts = await fetchPodcasts({ action: "list", limit: 50 });
+        if (cancelled) return;
         setPodcasts(initialPodcasts);
-      } catch (error) {
-        console.error("Error initializing podcast data:", error);
+      } catch (err) {
+        console.error("Error initializing podcast data:", err);
+        if (!cancelled) {
+          setError("The catalogue could not be loaded.");
+        }
       } finally {
         // A failed request must also leave the skeleton, or the page would
         // stay on loading forever.
-        setIsLoading(false);
+        if (!cancelled) setIsLoading(false);
       }
     };
 
     initData();
-  }, [userLoading]);
+    return () => {
+      cancelled = true;
+    };
+  }, [userLoading, reloadToken]);
 
   const addPodcast = useCallback(
     (podcast: Omit<Podcast, "id">) => {
@@ -161,6 +183,8 @@ export const PodcastProvider = ({ children }: { children: ReactNode }) => {
     podcasts,
     metadata,
     isLoading,
+    error,
+    reload,
     addPodcast,
     fetchPodcasts: stableFetchPodcasts,
   };

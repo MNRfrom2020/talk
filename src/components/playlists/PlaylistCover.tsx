@@ -40,14 +40,13 @@ export default function PlaylistCover({ playlist, podcasts }: PlaylistCoverProps
   if (podcasts.length > 0) {
     // 3a. Less than 4 podcasts: show first podcast's cover
     if (podcasts.length < 4) {
-      const coverArtHint = podcasts[0].coverArtHint;
       return (
         <div className="h-full w-full">
           <PodcastCover
             podcast={podcasts[0]}
             alt={playlist.name}
             className="w-full h-full object-cover rounded-md object-cover"
-            data-ai-hint={coverArtHint}
+            data-ai-hint={podcasts[0].title}
           />
         </div>
       );

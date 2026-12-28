@@ -9,6 +9,8 @@ import {
   CATEGORY_A,
   CATEGORY_FUTURE,
   ORIGIN,
+  PLATFORM_A,
+  PLATFORM_FUTURE,
   PLAYLIST_A,
   PLAYLIST_FUTURE,
   PODCAST_A,
@@ -21,6 +23,7 @@ interface PublicPodcastBody {
   id: string
   artist: string[]
   categories: string[]
+  platforms: string[]
 }
 
 interface PublicTaxonomyBody {
@@ -69,10 +72,12 @@ test("public podcast list/detail filters future podcasts and future relations", 
   )
   assert.deepEqual(list.body[0].artist, ["Artist A"])
   assert.deepEqual(list.body[0].categories, ["Category A"])
+  assert.deepEqual(list.body[0].platforms, ["Platform A"])
   assert.ok(list.sql.length > 0)
   assertAllContain(list.sql, "p.created_at <= now()")
   assertAllContain(list.sql, "a.created_at <= now()")
   assertAllContain(list.sql, "c.created_at <= now()")
+  assertAllContain(list.sql, "pf.created_at <= now()")
 
   const detail = await getJson<PublicPodcastBody>(
     db,
@@ -81,9 +86,11 @@ test("public podcast list/detail filters future podcasts and future relations", 
   assert.equal(detail.response.status, 200)
   assert.deepEqual(detail.body.artist, ["Artist A"])
   assert.deepEqual(detail.body.categories, ["Category A"])
+  assert.deepEqual(detail.body.platforms, ["Platform A"])
   assertAllContain(detail.sql, "p.created_at <= now()")
   assertAllContain(detail.sql, "a.created_at <= now()")
   assertAllContain(detail.sql, "c.created_at <= now()")
+  assertAllContain(detail.sql, "pf.created_at <= now()")
 
   const futureDetail = await getJson<{ error: string }>(
     db,
@@ -93,6 +100,7 @@ test("public podcast list/detail filters future podcasts and future relations", 
 
   assert.ok(PUBLIC_PODCAST_SELECT_COLUMNS.includes("AND a.created_at <= now()"))
   assert.ok(PUBLIC_PODCAST_SELECT_COLUMNS.includes("AND c.created_at <= now()"))
+  assert.ok(PUBLIC_PODCAST_SELECT_COLUMNS.includes("AND pf.created_at <= now()"))
 })
 
 test("public artist and category routes filter parents and embedded podcasts", async () => {
@@ -176,6 +184,53 @@ test("public artist and category routes filter parents and embedded podcasts", a
     `/api/public/categories/${CATEGORY_FUTURE}`
   )
   assert.equal(futureCategory.response.status, 404)
+})
+
+test("public platform routes filter future platforms and embed linked podcasts", async () => {
+  const db = new FakeDatabase({ state: createCatalogueState() })
+
+  const platforms = await getJson<
+    Array<PublicTaxonomyBody & { podcast_count: number }>
+  >(db, "/api/public/platforms")
+  assert.equal(platforms.response.status, 200)
+  assert.deepEqual(
+    platforms.body.map((platform) => platform.uuid),
+    [PLATFORM_A]
+  )
+  assert.equal(platforms.body[0].podcast_count, 2)
+  assert.deepEqual(
+    platforms.body[0].podcasts.map((podcast) => podcast.id),
+    [PODCAST_A, PODCAST_B]
+  )
+  assertAllContain(platforms.sql, "pf.created_at <= now()")
+  assert.ok(
+    platforms.sql.some((statement) =>
+      statement.includes("p.created_at <= now()")
+    )
+  )
+
+  const platformDetail = await getJson<
+    PublicTaxonomyBody & { podcast_count: number }
+  >(db, `/api/public/platforms/${PLATFORM_A}`)
+  assert.equal(platformDetail.response.status, 200)
+  assert.equal(platformDetail.body.uuid, PLATFORM_A)
+  assert.equal(platformDetail.body.podcast_count, 2)
+  assert.deepEqual(
+    platformDetail.body.podcasts.map((podcast) => podcast.id),
+    [PODCAST_A, PODCAST_B]
+  )
+  assertAllContain(platformDetail.sql, "pf.created_at <= now()")
+  assert.ok(
+    platformDetail.sql.some((statement) =>
+      statement.includes("p.created_at <= now()")
+    )
+  )
+
+  const futurePlatform = await getJson<{ error: string }>(
+    db,
+    `/api/public/platforms/${PLATFORM_FUTURE}`
+  )
+  assert.equal(futurePlatform.response.status, 404)
 })
 
 test("public playlist routes filter future playlists, items, and embedded podcasts", async () => {

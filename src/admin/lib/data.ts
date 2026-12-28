@@ -1,5 +1,5 @@
 import { adminApiFetch } from "./api";
-import type { Artist, Category, Podcast, Playlist } from "./types";
+import type { Artist, AuditLog, Category, Platform, Podcast, Playlist } from "./types";
 
 interface AdminListResult<T> {
   items: T[];
@@ -7,7 +7,7 @@ interface AdminListResult<T> {
 }
 
 async function listAdmin<T>(
-  resource: "podcasts" | "playlists" | "artists" | "categories",
+  resource: "podcasts" | "playlists" | "artists" | "categories" | "platforms",
   params: URLSearchParams,
 ): Promise<AdminListResult<T>> {
   const data = await adminApiFetch<any>(
@@ -37,8 +37,9 @@ const mapPodcast = (item: any): Podcast => ({
   artist_uuids: Array.isArray(item.artist_uuids) ? item.artist_uuids : [],
   categories: Array.isArray(item.categories) ? item.categories : [],
   category_uuids: Array.isArray(item.category_uuids) ? item.category_uuids : [],
+  platforms: Array.isArray(item.platforms) ? item.platforms : [],
+  platform_ids: Array.isArray(item.platform_ids) ? item.platform_ids : [],
   coverArt: item.coverArt ?? item.cover_art ?? "",
-  coverArtHint: item.coverArtHint ?? item.cover_art_hint ?? "",
   audioUrl: item.audioUrl ?? item.audio_url ?? "",
   duration: typeof item.duration === "number" ? item.duration : null,
   audioSources: asSourceList(item.audioSources ?? item.audio_sources),
@@ -67,6 +68,14 @@ const mapTaxonomy = <T extends Artist | Category>(item: any): T =>
     podcast_count:
       typeof item.podcast_count === "number" ? item.podcast_count : 0,
   }) as T;
+
+const mapPlatform = (item: any): Platform => ({
+  uuid: String(item.uuid ?? ""),
+  name: item.name ?? "",
+  description: item.description ?? "",
+  image_url: item.image_url ?? null,
+  created_at: item.created_at ?? "",
+});
 
 export async function getPodcastCount(): Promise<number> {
   try {
@@ -104,6 +113,16 @@ export async function getPlaylistCount(): Promise<number> {
     return count;
   } catch (error) {
     console.error("Error fetching playlist count:", error);
+    return 0;
+  }
+}
+
+export async function getPlatformCount(): Promise<number> {
+  try {
+    const { count } = await listAdmin("platforms", new URLSearchParams({ limit: "1" }));
+    return count;
+  } catch (error) {
+    console.error("Error fetching platform count:", error);
     return 0;
   }
 }
@@ -160,6 +179,19 @@ export async function getCategories(): Promise<Category[]> {
   }
 }
 
+export async function getPlatforms(): Promise<Platform[]> {
+  try {
+    const { items } = await listAdmin<any>(
+      "platforms",
+      new URLSearchParams({ limit: "1000" }),
+    );
+    return items.map(mapPlatform);
+  } catch (error) {
+    console.error("Error fetching platforms:", error);
+    return [];
+  }
+}
+
 export async function getPaginatedPodcasts(page: number, limit: number) {
   try {
     const offset = (page - 1) * limit;
@@ -208,6 +240,20 @@ export async function getPaginatedCategories(page: number, limit: number) {
   }
 }
 
+export async function getPaginatedPlatforms(page: number, limit: number) {
+  try {
+    const offset = (page - 1) * limit;
+    const { items, count } = await listAdmin<any>(
+      "platforms",
+      new URLSearchParams({ limit: String(limit), offset: String(offset) }),
+    );
+    return { platforms: items.map(mapPlatform), count };
+  } catch (error) {
+    console.error("Error fetching paginated platforms:", error);
+    return { platforms: [], count: 0 };
+  }
+}
+
 export async function getPaginatedPlaylists(page: number, limit: number) {
   try {
     const offset = (page - 1) * limit;
@@ -220,6 +266,82 @@ export async function getPaginatedPlaylists(page: number, limit: number) {
     console.error("Error fetching paginated playlists:", error);
     return { playlists: [], count: 0 };
   }
+}
+
+export interface AuditLogQuery {
+  page: number;
+  limit: number;
+  targetTable?: string;
+  action?: string;
+  search?: string;
+}
+
+export interface AuditLogPage {
+  items: AuditLog[];
+  total: number;
+  page: number;
+  limit: number;
+}
+
+function mapAuditLog(item: any): AuditLog {
+  return {
+    id: String(item.id ?? ""),
+    actor_user_id: item.actor_user_id ?? null,
+    actor_name: item.actor_name ?? null,
+    actor_email: item.actor_email ?? null,
+    action: item.action ?? "",
+    target_table: item.target_table ?? "",
+    target_id: item.target_id ?? "",
+    before_summary: item.before_summary ?? null,
+    after_summary: item.after_summary ?? null,
+    request_id: item.request_id ?? null,
+    created_at: item.created_at ?? "",
+  };
+}
+
+export async function getAuditLogs(query: AuditLogQuery): Promise<AuditLogPage> {
+  const params = new URLSearchParams({
+    page: String(query.page),
+    limit: String(query.limit),
+  });
+  if (query.targetTable) params.set("target_table", query.targetTable);
+  if (query.action) params.set("action", query.action);
+  if (query.search) params.set("search", query.search);
+
+  const data = await adminApiFetch<any>(
+    `/api/admin/audit-logs?${params.toString()}`,
+  );
+  const items = Array.isArray(data?.items) ? data.items.map(mapAuditLog) : [];
+  return {
+    items,
+    total: typeof data?.total === "number" ? data.total : items.length,
+    page: typeof data?.page === "number" ? data.page : query.page,
+    limit: typeof data?.limit === "number" ? data.limit : query.limit,
+  };
+}
+
+export async function deleteAuditLog(id: string): Promise<number> {
+  const data = await adminApiFetch<any>(
+    `/api/admin/audit-logs/${encodeURIComponent(id)}`,
+    { method: "DELETE" },
+  );
+  return typeof data?.deletedCount === "number" ? data.deletedCount : 0;
+}
+
+export async function deleteAuditLogs(ids: string[]): Promise<number> {
+  const data = await adminApiFetch<any>("/api/admin/audit-logs/bulk-delete", {
+    method: "POST",
+    body: JSON.stringify({ ids }),
+  });
+  return typeof data?.deletedCount === "number" ? data.deletedCount : 0;
+}
+
+export async function deleteAllAuditLogs(): Promise<number> {
+  const data = await adminApiFetch<any>("/api/admin/audit-logs", {
+    method: "DELETE",
+    body: JSON.stringify({ confirm: true }),
+  });
+  return typeof data?.deletedCount === "number" ? data.deletedCount : 0;
 }
 
 /**

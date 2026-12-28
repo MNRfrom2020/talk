@@ -24,6 +24,8 @@ const GUEST_FAVORITES_PLAYLIST_ID = "favorites-guest";
 interface PlaylistContextType {
   playlists: Playlist[];
   isLoading: boolean;
+  error: string | null;
+  reload: () => void;
   createPlaylist: (name: string, podcastIds?: string[], cover?: string | null) => void;
   updatePlaylist: (playlistId: string, data: { name?: string, cover?: string | null }) => Promise<void>;
   deletePlaylist: (playlistId: string) => void;
@@ -62,8 +64,16 @@ export const PlaylistProvider = ({
 }) => {
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [reloadToken, setReloadToken] = useState(0);
   const { user, loading: userLoading } = useUser();
   const [FAVORITES_PLAYLIST_ID, setFavoritesPlaylistId] = useState<string | undefined>();
+
+  const reload = useCallback(() => {
+    setError(null);
+    setIsLoading(true);
+    setReloadToken((token) => token + 1);
+  }, []);
 
   useEffect(() => {
     const loadPlaylists = async () => {
@@ -73,6 +83,7 @@ export const PlaylistProvider = ({
       };
 
       setIsLoading(true);
+      setError(null);
       try {
         const predefinedPlaylistsDb = await apiClient.get('playlists.php', { action: 'list' });
 
@@ -158,6 +169,8 @@ export const PlaylistProvider = ({
           );
           setPlaylists(offlineCache);
           if (favPlaylist) setFavoritesPlaylistId(favPlaylist.id);
+        } else {
+          setError("Playlists could not be loaded.");
         }
       } finally {
         setIsLoading(false);
@@ -167,7 +180,7 @@ export const PlaylistProvider = ({
     if (!userLoading) {
       loadPlaylists();
     }
-  }, [user, userLoading]);
+  }, [user, userLoading, reloadToken]);
 
   const persistGenericPlaylists = useCallback(async (updatedPlaylists: Playlist[]) => {
     try {
@@ -397,6 +410,8 @@ export const PlaylistProvider = ({
   const value = {
     playlists,
     isLoading,
+    error,
+    reload,
     createPlaylist,
     updatePlaylist,
     deletePlaylist,

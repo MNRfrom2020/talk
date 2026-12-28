@@ -5,6 +5,7 @@ import { usePlayer } from "@/context/PlayerContext";
 import { usePlaylist } from "@/context/PlaylistContext";
 import { useUser } from "@/context/UserContext";
 import { cn } from "@/lib/utils";
+import { formatPodcastCredits } from "@/lib/format";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -64,9 +65,10 @@ export default function PlaylistAudioGrid({
       {podcasts.map((podcast, index) => {
         const isActive = currentTrack?.id === podcast.id;
         const isFav = isFavoritePodcast(podcast.id);
-        const artistText = Array.isArray(podcast.artist)
-          ? podcast.artist.join(", ")
-          : podcast.artist || "Unknown Artist";
+        const creditsText = formatPodcastCredits(
+          podcast.artist,
+          podcast.platforms,
+        );
 
         return (
           <div
@@ -108,9 +110,11 @@ export default function PlaylistAudioGrid({
                 <h3 className="font-semibold leading-tight line-clamp-2 text-foreground">
                   {podcast.title}
                 </h3>
-                <p className="text-sm text-muted-foreground line-clamp-1">
-                  {artistText}
-                </p>
+                {creditsText ? (
+                  <p className="min-w-0 truncate text-sm text-muted-foreground">
+                    {creditsText}
+                  </p>
+                ) : null}
                 <div className="mt-1 flex flex-wrap gap-1">
                   {podcast.categories?.slice(0, 2).map((category) => (
                     <span

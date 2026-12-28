@@ -47,7 +47,6 @@ import {
   AccordionItem,
   AccordionTrigger,
 } from "@/components/ui/accordion";
-import ThemeSwitcher from "@/components/ThemeSwitcher";
 import RoleBadge from "@/components/RoleBadge";
 import GoogleDriveBackupCard from "@/components/profile/GoogleDriveBackupCard";
 
@@ -482,9 +481,6 @@ export default function ProfilePage() {
 
                   <Separator />
 
-                  <ThemeSwitcher />
-
-                  <Separator />
 
                   {/* Stats Section */}
                   <div className="space-y-4">

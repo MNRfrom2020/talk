@@ -33,6 +33,15 @@ import { Button } from "@/components/ui/button";
 export const ROW_ITEM =
   "w-[160px] sm:w-[180px] md:w-[200px] lg:w-[210px] xl:w-[230px] 2xl:w-[250px] shrink-0 snap-start scroll-ml-4 sm:scroll-ml-6 lg:scroll-ml-8";
 
+export const ROW_HEADER_TITLE =
+  "min-w-0 flex-1 truncate font-headline text-2xl font-bold tracking-tight";
+
+export const ROW_HEADER_CONTROLS =
+  "flex shrink-0 items-center gap-1 md:gap-2";
+
+export const ROW_HEADER_BUTTON =
+  "h-8 w-8 rounded-full border-0 bg-transparent p-1.5 text-muted-foreground hover:bg-transparent disabled:opacity-30 md:bg-secondary md:p-0 md:text-secondary-foreground md:hover:bg-surface-hover";
+
 /**
  * How far short of the end the next page starts loading. Only the horizontal
  * axis is padded: the row is short vertically, and padding the top and bottom
@@ -133,16 +142,15 @@ export default function PodcastRow({
   return (
     <section>
       <div className="mb-4 flex items-center justify-between gap-3">
-        <h2 className="font-headline text-2xl font-bold tracking-tight">
-          {title}
-        </h2>
-        {/* Hidden on a phone, where a finger is the only pointer there is. */}
-        <div className="hidden shrink-0 items-center gap-2 md:flex">
+        <h2 className={ROW_HEADER_TITLE}>{title}</h2>
+        {/* On phones these are quiet borderless controls; md+ keeps the
+            circular secondary-button treatment. */}
+        <div className={ROW_HEADER_CONTROLS}>
           <Button
             type="button"
             variant="secondary"
             size="icon"
-            className="h-8 w-8 rounded-full disabled:opacity-30"
+            className={ROW_HEADER_BUTTON}
             disabled={!canScrollPrev}
             onClick={() => scrollByPage(-1)}
             aria-label="আগের কার্ডগুলো দেখুন"
@@ -153,7 +161,7 @@ export default function PodcastRow({
             type="button"
             variant="secondary"
             size="icon"
-            className="h-8 w-8 rounded-full disabled:opacity-30"
+            className={ROW_HEADER_BUTTON}
             disabled={!canScrollNext}
             onClick={() => scrollByPage(1)}
             aria-label="পরের কার্ডগুলো দেখুন"

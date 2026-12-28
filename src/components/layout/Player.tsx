@@ -268,7 +268,7 @@ const SleepTimerDropdown = ({ isMobile = false }: { isMobile?: boolean }) => {
               setOpen(false);
             }}
             className={cn(
-              sleepTimer.stopWhenCurrentTrackEnds && "bg-accent"
+              sleepTimer.stopWhenCurrentTrackEnds && "bg-primary-subtle"
             )}
           >
             <Timer className="mr-2 h-4 w-4" />
@@ -281,7 +281,7 @@ const SleepTimerDropdown = ({ isMobile = false }: { isMobile?: boolean }) => {
               setOpen(false);
             }}
             className={cn(
-              sleepTimer.stopWhenPlaylistEnds && "bg-accent"
+              sleepTimer.stopWhenPlaylistEnds && "bg-primary-subtle"
             )}
           >
             <ListMusic className="mr-2 h-4 w-4" />

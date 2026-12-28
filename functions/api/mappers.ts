@@ -12,8 +12,9 @@ export interface AdminPodcast {
   artist_uuids: string[]
   categories: string[]
   category_uuids: string[]
+  platforms: string[]
+  platform_ids: string[]
   coverArt: string
-  coverArtHint: string
   audioUrl: string
   duration: number | null
   audioSources: string[]
@@ -39,11 +40,18 @@ export interface AdminTaxonomy {
   podcast_count: number
 }
 
+export interface AdminPlatform {
+  uuid: string
+  name: string
+  description: string
+  image_url: string | null
+  created_at: string
+}
+
 export interface PublicPodcast {
   id: string
   title: string
   cover_art: string
-  cover_art_hint: string
   audio_url: string
   audio_sources: string[]
   cover_art_sources: string[]
@@ -51,8 +59,8 @@ export interface PublicPodcast {
   created_at: string
   artist: string[]
   categories: string[]
+  platforms: string[]
   coverArt: string
-  coverArtHint: string
   audioUrl: string
   audioSources: string[]
   coverArtSources: string[]
@@ -133,9 +141,14 @@ function parseJsonArray(value: unknown): unknown[] | null {
 
 function extractRelations(
   row: UnknownRow,
-  key: "artists" | "categories"
+  key: "artists" | "categories" | "platforms"
 ): RelationRef[] {
-  const legacyKey = key === "artists" ? "podcast_artists" : "podcast_categories"
+  const legacyKey =
+    key === "artists"
+      ? "podcast_artists"
+      : key === "categories"
+        ? "podcast_categories"
+        : "podcast_platforms"
   const raw = row[key] ?? row[legacyKey]
   const entries = parseJsonArray(raw)
   if (!entries) return []
@@ -171,8 +184,8 @@ function extractRelations(
 export function mapPublicPodcast(row: UnknownRow): PublicPodcast {
   const artists = extractRelations(row, "artists")
   const categories = extractRelations(row, "categories")
+  const platforms = extractRelations(row, "platforms")
   const coverArt = stringOr(row.cover_art, "")
-  const coverArtHint = stringOr(row.cover_art_hint, "")
   const audioUrl = stringOr(row.audio_url, "")
   const audioSources = normalizeStringArray(row.audio_sources)
   const coverArtSources = normalizeStringArray(row.cover_art_sources)
@@ -181,7 +194,6 @@ export function mapPublicPodcast(row: UnknownRow): PublicPodcast {
     id: String(row.id ?? ""),
     title: stringOr(row.title, ""),
     cover_art: coverArt,
-    cover_art_hint: coverArtHint,
     audio_url: audioUrl,
     audio_sources: audioSources,
     cover_art_sources: coverArtSources,
@@ -189,9 +201,9 @@ export function mapPublicPodcast(row: UnknownRow): PublicPodcast {
     created_at: toIsoString(row.created_at),
     artist: artists.map((entry) => entry.name),
     categories: categories.map((entry) => entry.name),
+    platforms: platforms.map((entry) => entry.name),
     // Camel-case aliases used by src/lib/data.ts / src/lib/types.ts.
     coverArt,
-    coverArtHint,
     audioUrl,
     audioSources,
     coverArtSources,
@@ -244,6 +256,7 @@ export function mapPublicTaxonomy(
 export function mapAdminPodcast(row: UnknownRow): AdminPodcast {
   const artists = extractRelations(row, "artists")
   const categories = extractRelations(row, "categories")
+  const platforms = extractRelations(row, "platforms")
 
   return {
     id: String(row.id ?? ""),
@@ -252,8 +265,9 @@ export function mapAdminPodcast(row: UnknownRow): AdminPodcast {
     artist_uuids: artists.map((entry) => entry.uuid).filter(Boolean),
     categories: categories.map((entry) => entry.name),
     category_uuids: categories.map((entry) => entry.uuid).filter(Boolean),
+    platforms: platforms.map((entry) => entry.name),
+    platform_ids: platforms.map((entry) => entry.uuid).filter(Boolean),
     coverArt: stringOr(row.cover_art, ""),
-    coverArtHint: stringOr(row.cover_art_hint, ""),
     audioUrl: stringOr(row.audio_url, ""),
     duration: toDuration(row.duration),
     audioSources: normalizeStringArray(row.audio_sources),
@@ -297,5 +311,15 @@ export function mapAdminTaxonomy(row: UnknownRow): AdminTaxonomy {
     image_url: nullableString(row.image_url),
     created_at: toIsoString(row.created_at),
     podcast_count: count ?? 0,
+  }
+}
+
+export function mapAdminPlatform(row: UnknownRow): AdminPlatform {
+  return {
+    uuid: String(row.uuid ?? ""),
+    name: stringOr(row.name, ""),
+    description: stringOr(row.description, ""),
+    image_url: nullableString(row.image_url),
+    created_at: toIsoString(row.created_at),
   }
 }

@@ -8,9 +8,10 @@
 
 ## Style Guidelines:
 
-- Primary color: Deep purple (#6A478F) for a modern and engaging feel.
-- Background color: Dark gray (#282828) for a modern dark theme.
-- Accent color: Teal (#4DB6AC) for highlights and interactive elements.
+- Dark-only theme.
+- Background color: #0F0F0F.
+- Primary / accent color: #4AD94C (Green Release).
+- Subtle / premium green: #146321 for selected states and accents.
 - Body and headline font: 'Inter', a grotesque-style sans-serif, will be used for a modern, objective, and neutral aesthetic suitable for both headlines and body text.
 - Use modern, minimalist icons for playback controls and library navigation.
 - Design a clean and intuitive layout inspired by Spotify, with clear separation of sections.

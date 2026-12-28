@@ -1,10 +1,20 @@
 import { z } from "zod";
 import { adminApiFetch } from "./api";
+import { isValidMirrorUrl, normalizeMirrorUrls } from "./mirrorUrls";
 
 function errorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
   return String(error);
 }
+
+const mirrorUrlSchema = z
+  .string()
+  .transform((value) => value.trim())
+  .refine(isValidMirrorUrl, "Each mirror must be a valid https:// URL");
+
+const mirrorListSchema = z
+  .array(mirrorUrlSchema)
+  .transform((values) => normalizeMirrorUrls(values));
 
 // Podcast Actions
 const PodcastFormSchema = z.object({
@@ -12,12 +22,12 @@ const PodcastFormSchema = z.object({
   title: z.string().min(1, "Title is required"),
   artist_uuids: z.array(z.string()).min(1, "Select at least one artist"),
   category_uuids: z.array(z.string()).min(1, "Select at least one category"),
+  platform_ids: z.array(z.string()).min(1, "Select at least one platform"),
   cover_art: z.string().url("Must be a valid URL"),
-  cover_art_hint: z.string().optional().or(z.literal("")),
   audio_url: z.string().url("Must be a valid URL"),
-  // Alternate mirrors, already split from the admin textarea.
-  audio_sources: z.array(z.string().url("Each mirror must be a valid URL")).optional(),
-  cover_art_sources: z.array(z.string().url("Each mirror must be a valid URL")).optional(),
+  // Alternate mirrors, managed by MirrorUrlList and cleaned before upload.
+  audio_sources: mirrorListSchema.optional(),
+  cover_art_sources: mirrorListSchema.optional(),
   created_at: z.string().optional(),
 });
 
@@ -51,8 +61,8 @@ export async function createPodcast(
         title: data.title,
         artist_uuids: data.artist_uuids,
         category_uuids: data.category_uuids,
+        platform_ids: data.platform_ids,
         cover_art: data.cover_art,
-        cover_art_hint: data.cover_art_hint || null,
         audio_url: data.audio_url,
         audio_sources: data.audio_sources ?? [],
         cover_art_sources: data.cover_art_sources ?? [],
@@ -88,9 +98,6 @@ export async function updatePodcast(
 
   if (data.title) payload.title = data.title;
   if (data.cover_art) payload.cover_art = data.cover_art;
-  if (data.cover_art_hint !== undefined) {
-    payload.cover_art_hint = data.cover_art_hint || null;
-  }
   if (data.audio_url) payload.audio_url = data.audio_url;
   // An empty array is meaningful here: it clears the mirrors the admin removed.
   if (data.audio_sources !== undefined) payload.audio_sources = data.audio_sources;
@@ -101,6 +108,7 @@ export async function updatePodcast(
   if (data.category_uuids !== undefined) {
     payload.category_uuids = data.category_uuids;
   }
+  if (data.platform_ids !== undefined) payload.platform_ids = data.platform_ids;
   if (data.created_at) {
     payload.created_at = new Date(data.created_at).toISOString();
   }
@@ -357,6 +365,74 @@ export async function deleteCategory(uuid: string) {
   } catch (error) {
     return {
       message: `Database Error: Failed to Delete Category. ${errorMessage(error)}`,
+    };
+  }
+}
+
+const PlatformFormSchema = z.object({
+  uuid: z.string().uuid().optional(),
+  name: z.string().min(1, "Name is required"),
+  description: z.string().optional().or(z.literal("")),
+  image_url: z.string().url("Must be a valid URL").optional().or(z.literal("")),
+  created_at: z.string().optional(),
+});
+
+type PlatformFormValues = z.infer<typeof PlatformFormSchema>;
+export type PlatformState = {
+  errors?: z.ZodError<PlatformFormValues>["formErrors"]["fieldErrors"];
+  message?: string | null;
+};
+
+export async function savePlatform(values: PlatformFormValues): Promise<PlatformState> {
+  const validatedFields = PlatformFormSchema.safeParse(values);
+
+  if (!validatedFields.success) {
+    return {
+      errors: validatedFields.error.flatten().fieldErrors,
+      message: "Missing Fields. Failed to Save Platform.",
+    };
+  }
+
+  const { uuid, ...data } = validatedFields.data;
+  const payload: Record<string, unknown> = {
+    name: data.name,
+    description: data.description || "",
+    image_url: data.image_url || null,
+  };
+  if (data.created_at) {
+    payload.created_at = new Date(data.created_at).toISOString();
+  }
+
+  try {
+    if (uuid) {
+      await adminApiFetch(`/api/admin/platforms/${encodeURIComponent(uuid)}`, {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      });
+    } else {
+      await adminApiFetch("/api/admin/platforms", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+    }
+  } catch (error) {
+    return {
+      message: `Database Error: Failed to save platform. ${errorMessage(error)}`,
+    };
+  }
+
+  return { message: "Successfully saved platform." };
+}
+
+export async function deletePlatform(uuid: string) {
+  try {
+    await adminApiFetch(`/api/admin/platforms/${encodeURIComponent(uuid)}`, {
+      method: "DELETE",
+    });
+    return { message: "Deleted Platform." };
+  } catch (error) {
+    return {
+      message: `Database Error: Failed to Delete Platform. ${errorMessage(error)}`,
     };
   }
 }

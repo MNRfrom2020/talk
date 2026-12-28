@@ -6,7 +6,6 @@ export interface PodcastRecord {
   id: string
   title: string
   cover_art: string
-  cover_art_hint: string | null
   audio_url: string
   audio_sources: string[]
   cover_art_sources: string[]
@@ -38,6 +37,7 @@ export interface PlaylistItemRecord {
 }
 
 export interface AuditRecord {
+  id: number
   actor_user_id: unknown
   action: unknown
   target_table: unknown
@@ -45,15 +45,18 @@ export interface AuditRecord {
   before_summary: unknown
   after_summary: unknown
   request_id: unknown
+  created_at?: string
 }
 
 export interface FakeState {
   podcasts: PodcastRecord[]
   artists: TaxonomyRecord[]
   categories: TaxonomyRecord[]
+  platforms: TaxonomyRecord[]
   playlists: PlaylistRecord[]
   podcastArtists: Array<{ podcast_id: string; artist_uuid: string }>
   podcastCategories: Array<{ podcast_id: string; category_uuid: string }>
+  podcastPlatforms: Array<{ podcast_id: string; platform_id: string }>
   playlistItems: PlaylistItemRecord[]
   auditLog: AuditRecord[]
 }
@@ -101,9 +104,11 @@ export function createEmptyState(): FakeState {
     podcasts: [],
     artists: [],
     categories: [],
+    platforms: [],
     playlists: [],
     podcastArtists: [],
     podcastCategories: [],
+    podcastPlatforms: [],
     playlistItems: [],
     auditLog: [],
   }
@@ -134,6 +139,47 @@ function jsonSummary(value: unknown): unknown {
   }
 }
 
+function matchesLike(value: unknown, pattern: string): boolean {
+  const source = pattern
+    .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+    .replace(/%/g, ".*")
+    .replace(/_/g, ".")
+  return new RegExp(`^${source}$`, "i").test(String(value ?? ""))
+}
+
+function auditEntryMatches(
+  entry: AuditRecord,
+  sql: string,
+  values: unknown[]
+): boolean {
+  const whereMatch = sql.match(/\bWHERE\b(.*?)(?:\bORDER BY\b|$)/i)
+  if (!whereMatch) return true
+  const where = whereMatch[1].trim()
+  if (!where) return true
+
+  for (const match of where.matchAll(
+    /al\.(target_table|action) = \$(\d+)/g
+  )) {
+    const column = match[1] as "target_table" | "action"
+    if (String(entry[column] ?? "") !== String(values[Number(match[2]) - 1] ?? "")) {
+      return false
+    }
+  }
+
+  const searchMatch = /al\.(?:target_id|action) ILIKE \$(\d+)/.exec(where)
+  if (searchMatch) {
+    const pattern = String(values[Number(searchMatch[1]) - 1] ?? "")
+    if (
+      !matchesLike(entry.target_id, pattern) &&
+      !matchesLike(entry.action, pattern)
+    ) {
+      return false
+    }
+  }
+
+  return true
+}
+
 function podcastRow(
   state: FakeState,
   podcast: PodcastRecord,
@@ -144,6 +190,8 @@ function podcastRow(
     !preferPublicFilter(sql, "a") || isPast(createdAt, nowMs)
   const includeCategory = (createdAt: string) =>
     !preferPublicFilter(sql, "c") || isPast(createdAt, nowMs)
+  const includePlatform = (createdAt: string) =>
+    !preferPublicFilter(sql, "pf") || isPast(createdAt, nowMs)
 
   const artists = state.podcastArtists
     .filter((link) => link.podcast_id === podcast.id)
@@ -167,7 +215,18 @@ function podcastRow(
     })
     .map((category) => ({ uuid: category.uuid, name: category.name }))
 
-  return { ...podcast, artists, categories }
+  const platforms = state.podcastPlatforms
+    .filter((link) => link.podcast_id === podcast.id)
+    .map((link) =>
+      state.platforms.find((platform) => platform.uuid === link.platform_id)
+    )
+    .filter((platform): platform is TaxonomyRecord => {
+      if (!platform) return false
+      return includePlatform(platform.created_at)
+    })
+    .map((platform) => ({ uuid: platform.uuid, name: platform.name }))
+
+  return { ...podcast, artists, categories, platforms }
 }
 
 function applyUpdates(
@@ -190,7 +249,8 @@ function applyUpdates(
 function executeQuery(
   state: FakeState,
   sql: string,
-  values: unknown[]
+  values: unknown[],
+  session: SessionFixture | null
 ): QueryResult {
   const nowMs = Date.now()
   const ok = (rows: Row[], rowCount = rows.length): QueryResult => ({
@@ -207,7 +267,14 @@ function executeQuery(
   }
 
   if (sql.startsWith("INSERT INTO admin_audit_log")) {
+    const nextId =
+      state.auditLog.reduce(
+        (highest: number, entry: AuditRecord) =>
+          entry.id > highest ? entry.id : highest,
+        0,
+      ) + 1
     state.auditLog.push({
+      id: nextId,
       actor_user_id: values[0],
       action: values[1],
       target_table: values[2],
@@ -215,8 +282,62 @@ function executeQuery(
       before_summary: jsonSummary(values[4]),
       after_summary: jsonSummary(values[5]),
       request_id: values[6],
+      created_at: new Date().toISOString(),
     })
     return ok([{ id: "audit" }], 1)
+  }
+
+  if (sql.includes("FROM admin_audit_log al")) {
+    const filtered = state.auditLog.filter((entry) =>
+      auditEntryMatches(entry, sql, values)
+    )
+
+    if (sql.startsWith("SELECT count(*)")) {
+      return ok([{ count: filtered.length }], 1)
+    }
+
+    const ordered = [...filtered].sort((left, right) => {
+      const leftTime = left.created_at ? Date.parse(left.created_at) : Number.NaN
+      const rightTime = right.created_at
+        ? Date.parse(right.created_at)
+        : Number.NaN
+      if (Number.isFinite(leftTime) && Number.isFinite(rightTime)) {
+        if (leftTime !== rightTime) return rightTime - leftTime
+      } else if (Number.isFinite(leftTime) !== Number.isFinite(rightTime)) {
+        return Number.isFinite(leftTime) ? -1 : 1
+      }
+      return Number(right.id) - Number(left.id)
+    })
+
+    let rows = ordered
+    const pageMatch = sql.match(/LIMIT \$(\d+) OFFSET \$(\d+)/)
+    if (pageMatch) {
+      const limit = Number(values[Number(pageMatch[1]) - 1])
+      const offset = Number(values[Number(pageMatch[2]) - 1])
+      rows = ordered.slice(offset, offset + limit)
+    }
+
+    return ok(
+      rows.map((entry) => {
+        const actor =
+          session && String(session.id) === String(entry.actor_user_id)
+            ? session
+            : null
+        return {
+          id: entry.id,
+          actor_user_id: entry.actor_user_id,
+          actor_name: actor ? actor.display_name : null,
+          actor_email: actor ? actor.email : null,
+          action: entry.action,
+          target_table: entry.target_table,
+          target_id: entry.target_id,
+          before_summary: entry.before_summary ?? null,
+          after_summary: entry.after_summary ?? null,
+          request_id: entry.request_id ?? null,
+          created_at: entry.created_at ?? null,
+        }
+      })
+    )
   }
 
   const countPodcasts = sql.match(
@@ -230,10 +351,13 @@ function executeQuery(
     return ok([{ count: rows.length }], 1)
   }
   const countTaxonomy = sql.match(
-    /^SELECT count\(\*\)::int AS count FROM (artists|categories) ([ac])\b/
+    /^SELECT count\(\*\)::int AS count FROM (artists|categories|platforms) (a|c|pf)\b/
   )
   if (countTaxonomy) {
-    const table = countTaxonomy[1] === "artists" ? "artists" : "categories"
+    const table = countTaxonomy[1] as
+      | "artists"
+      | "categories"
+      | "platforms"
     const alias = countTaxonomy[2]
     const rows = state[table].filter(
       (record) =>
@@ -252,10 +376,13 @@ function executeQuery(
     return ok([{ count: rows.length }], 1)
   }
   const countAdminTaxonomy = sql.match(
-    /^SELECT count\(\*\)::int AS count FROM (artists|categories) t\b/
+    /^SELECT count\(\*\)::int AS count FROM (artists|categories|platforms) t\b/
   )
   if (countAdminTaxonomy) {
-    const table = countAdminTaxonomy[1] === "artists" ? "artists" : "categories"
+    const table = countAdminTaxonomy[1] as
+      | "artists"
+      | "categories"
+      | "platforms"
     return ok([{ count: state[table].length }], 1)
   }
 
@@ -443,31 +570,82 @@ function executeQuery(
     return ok(rows)
   }
 
-  const adminTaxonomy = sql.match(/FROM (artists|categories) t\b/)
+  if (
+    sql.includes(
+      "FROM podcast_platforms pp JOIN podcasts p ON p.id = pp.podcast_id JOIN platforms pf ON pf.uuid = pp.platform_id"
+    )
+  ) {
+    const rawIds = values[0]
+    const ids = new Set((Array.isArray(rawIds) ? rawIds : [rawIds]).map(String))
+    const rows: Row[] = []
+    for (const link of state.podcastPlatforms) {
+      if (!ids.has(link.platform_id)) continue
+      const podcast = state.podcasts.find((item) => item.id === link.podcast_id)
+      const platform = state.platforms.find(
+        (item) => item.uuid === link.platform_id
+      )
+      if (!podcast || !platform) continue
+      if (preferPublicFilter(sql, "p") && !isPast(podcast.created_at, nowMs)) {
+        continue
+      }
+      if (preferPublicFilter(sql, "pf") && !isPast(platform.created_at, nowMs)) {
+        continue
+      }
+      rows.push({
+        relation_uuid: link.platform_id,
+        platform_id: link.platform_id,
+        ...podcastRow(state, podcast, sql, nowMs),
+      })
+    }
+    return ok(rows)
+  }
+
+  const adminTaxonomy = sql.match(
+    /FROM (artists|categories|platforms) t\b/
+  )
   if (adminTaxonomy) {
-    const table = adminTaxonomy[1] === "artists" ? "artists" : "categories"
+    const table = adminTaxonomy[1] as
+      | "artists"
+      | "categories"
+      | "platforms"
     const links =
-      table === "artists" ? state.podcastArtists : state.podcastCategories
-    const linkKey = table === "artists" ? "artist_uuid" : "category_uuid"
+      table === "artists"
+        ? state.podcastArtists
+        : table === "categories"
+          ? state.podcastCategories
+          : state.podcastPlatforms
+    const linkKey =
+      table === "artists"
+        ? "artist_uuid"
+        : table === "categories"
+          ? "category_uuid"
+          : "platform_id"
     const detail = sql.includes("t.uuid = $1::uuid") && sql.includes("LIMIT 1")
     const rows = state[table]
       .filter((record) => !detail || record.uuid === String(values[0]))
       .map((record) => ({
         ...record,
-        podcast_count: links.filter(
-          (link) =>
-            (link as unknown as Record<string, unknown>)[linkKey] ===
-            record.uuid
-        ).length,
+        podcast_count: linkKey
+          ? links.filter(
+              (link) =>
+                (link as unknown as Record<string, unknown>)[linkKey] ===
+                record.uuid
+            ).length
+          : 0,
       }))
     return ok(detail ? rows.slice(0, 1) : rows)
   }
 
   const publicArtists = /FROM artists a\b/.test(sql)
   const publicCategories = /FROM categories c\b/.test(sql)
-  if (publicArtists || publicCategories) {
-    const table = publicArtists ? "artists" : "categories"
-    const alias = publicArtists ? "a" : "c"
+  const publicPlatforms = /FROM platforms pf\b/.test(sql)
+  if (publicArtists || publicCategories || publicPlatforms) {
+    const table = publicArtists
+      ? "artists"
+      : publicCategories
+        ? "categories"
+        : "platforms"
+    const alias = publicArtists ? "a" : publicCategories ? "c" : "pf"
     const detail =
       sql.includes(`${alias}.uuid = $1::uuid`) && sql.includes("LIMIT 1")
     const rows = state[table]
@@ -490,12 +668,11 @@ function executeQuery(
       id: String(values[0]),
       title: String(values[1]),
       cover_art: String(values[2]),
-      cover_art_hint: (values[3] as string | null) ?? null,
-      audio_url: String(values[4]),
-      audio_sources: (values[5] as string[]) ?? [],
-      cover_art_sources: (values[6] as string[]) ?? [],
-      duration: (values[7] as number | null) ?? null,
-      created_at: String(values[8]),
+      audio_url: String(values[3]),
+      audio_sources: (values[4] as string[]) ?? [],
+      cover_art_sources: (values[5] as string[]) ?? [],
+      duration: (values[6] as number | null) ?? null,
+      created_at: String(values[7]),
     }
     state.podcasts.push(record)
     return ok([{ id: record.id }], 1)
@@ -531,6 +708,21 @@ function executeQuery(
     )
   }
 
+  if (sql.startsWith("INSERT INTO podcast_platforms")) {
+    const podcastId = String(values[0])
+    const platformIds = (values[1] as string[]) ?? []
+    for (const platformId of platformIds) {
+      state.podcastPlatforms.push({
+        podcast_id: podcastId,
+        platform_id: platformId,
+      })
+    }
+    return ok(
+      platformIds.map(() => ({ podcast_id: podcastId })),
+      platformIds.length
+    )
+  }
+
   if (sql.startsWith("INSERT INTO playlists")) {
     const record: PlaylistRecord = {
       id: String(values[0]),
@@ -561,11 +753,14 @@ function executeQuery(
 
   if (
     sql.startsWith("INSERT INTO artists") ||
-    sql.startsWith("INSERT INTO categories")
+    sql.startsWith("INSERT INTO categories") ||
+    sql.startsWith("INSERT INTO platforms")
   ) {
     const table = sql.startsWith("INSERT INTO artists")
       ? "artists"
-      : "categories"
+      : sql.startsWith("INSERT INTO categories")
+        ? "categories"
+        : "platforms"
     const record: TaxonomyRecord = {
       uuid: String(values[0]),
       name: String(values[1]),
@@ -578,7 +773,7 @@ function executeQuery(
   }
 
   const updateMatch = sql.match(
-    /^UPDATE (podcasts|playlists|artists|categories) SET (.*?) WHERE (id|uuid) = \$(\d+)::uuid/
+    /^UPDATE (podcasts|playlists|artists|categories|platforms) SET (.*?) WHERE (id|uuid) = \$(\d+)::uuid/
   )
   if (updateMatch) {
     const [, table, assignments, idColumn, idParam] = updateMatch
@@ -586,7 +781,8 @@ function executeQuery(
       table === "podcasts" ||
       table === "playlists" ||
       table === "artists" ||
-      table === "categories"
+      table === "categories" ||
+      table === "platforms"
         ? table
         : null
     if (!tableKey) throw new Error(`Unhandled update table: ${table}`)
@@ -602,7 +798,7 @@ function executeQuery(
   }
 
   const deleteRelation = sql.match(
-    /^DELETE FROM (podcast_artists|podcast_categories) WHERE (podcast_id|artist_uuid|category_uuid) = \$1::uuid/
+    /^DELETE FROM (podcast_artists|podcast_categories|podcast_platforms) WHERE (podcast_id|artist_uuid|category_uuid|platform_id) = \$1::uuid/
   )
   if (deleteRelation) {
     const [, table, column] = deleteRelation
@@ -614,11 +810,18 @@ function executeQuery(
       )
       return ok([], before - state.podcastArtists.length)
     }
-    const before = state.podcastCategories.length
-    state.podcastCategories = state.podcastCategories.filter(
+    if (table === "podcast_categories") {
+      const before = state.podcastCategories.length
+      state.podcastCategories = state.podcastCategories.filter(
+        (link) => (link as unknown as Record<string, unknown>)[column] !== value
+      )
+      return ok([], before - state.podcastCategories.length)
+    }
+    const before = state.podcastPlatforms.length
+    state.podcastPlatforms = state.podcastPlatforms.filter(
       (link) => (link as unknown as Record<string, unknown>)[column] !== value
     )
-    return ok([], before - state.podcastCategories.length)
+    return ok([], before - state.podcastPlatforms.length)
   }
 
   if (sql.startsWith("DELETE FROM admin_playlist_items WHERE")) {
@@ -631,8 +834,30 @@ function executeQuery(
     return ok([], before - state.playlistItems.length)
   }
 
+  if (sql === "DELETE FROM admin_audit_log") {
+    const before = state.auditLog.length
+    state.auditLog = []
+    return ok([], before)
+  }
+
+  if (sql.startsWith("DELETE FROM admin_audit_log WHERE id = $1::bigint")) {
+    const id = Number(values[0])
+    const before = state.auditLog.length
+    state.auditLog = state.auditLog.filter((entry) => entry.id !== id)
+    return ok([], before - state.auditLog.length)
+  }
+
+  if (
+    sql.startsWith("DELETE FROM admin_audit_log WHERE id = ANY($1::bigint[])")
+  ) {
+    const ids = (Array.isArray(values[0]) ? values[0] : []).map(Number)
+    const before = state.auditLog.length
+    state.auditLog = state.auditLog.filter((entry) => !ids.includes(entry.id))
+    return ok([], before - state.auditLog.length)
+  }
+
   const deleteRecord = sql.match(
-    /^DELETE FROM (podcasts|playlists|artists|categories) WHERE (id|uuid) = \$1::uuid RETURNING/
+    /^DELETE FROM (podcasts|playlists|artists|categories|platforms) WHERE (id|uuid) = \$1::uuid RETURNING/
   )
   if (deleteRecord) {
     const [, table, idColumn] = deleteRecord
@@ -641,7 +866,8 @@ function executeQuery(
       table === "podcasts" ||
       table === "playlists" ||
       table === "artists" ||
-      table === "categories"
+      table === "categories" ||
+      table === "platforms"
         ? table
         : null
     if (!key) throw new Error(`Unhandled delete table: ${table}`)
@@ -695,9 +921,11 @@ export class FakeDatabase implements Queryable {
       }
     }
     if (this.hooks.failWhen?.(sql, values)) {
-      throw new Error("injected_failure")
+      const error = new Error("injected_failure") as Error & { code?: string }
+      if (sql.startsWith("DELETE FROM admin_audit_log")) error.code = "42501"
+      throw error
     }
-    const result = executeQuery(state, sql, values)
+    const result = executeQuery(state, sql, values, this.session)
     if (this.hooks.rowCountWhen && result.rowCount !== null) {
       result.rowCount = this.hooks.rowCountWhen(sql, values, result.rowCount)
     }

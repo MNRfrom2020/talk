@@ -226,7 +226,7 @@ function applyCorsHeaders(headers, request, appOrigin) {
 function jsonResponse(request, appOrigin, body, status = 200, extraHeaders) {
   const headers = new Headers(extraHeaders);
   headers.set("Content-Type", "application/json; charset=utf-8");
-  headers.set("Cache-Control", "no-store");
+  if (!headers.has("Cache-Control")) headers.set("Cache-Control", "no-store");
   headers.set("X-Content-Type-Options", "nosniff");
   appendVary(headers, "Origin");
   if (appOrigin) applyCorsHeaders(headers, request, appOrigin);
@@ -722,7 +722,7 @@ function parseJsonArray(value) {
   }
 }
 function extractRelations(row, key) {
-  const legacyKey = key === "artists" ? "podcast_artists" : "podcast_categories";
+  const legacyKey = key === "artists" ? "podcast_artists" : key === "categories" ? "podcast_categories" : "podcast_platforms";
   const raw = row[key] ?? row[legacyKey];
   const entries = parseJsonArray(raw);
   if (!entries) return [];
@@ -747,8 +747,8 @@ function extractRelations(row, key) {
 function mapPublicPodcast(row) {
   const artists = extractRelations(row, "artists");
   const categories = extractRelations(row, "categories");
+  const platforms = extractRelations(row, "platforms");
   const coverArt = stringOr(row.cover_art, "");
-  const coverArtHint = stringOr(row.cover_art_hint, "");
   const audioUrl = stringOr(row.audio_url, "");
   const audioSources = normalizeStringArray(row.audio_sources);
   const coverArtSources = normalizeStringArray(row.cover_art_sources);
@@ -756,7 +756,6 @@ function mapPublicPodcast(row) {
     id: String(row.id ?? ""),
     title: stringOr(row.title, ""),
     cover_art: coverArt,
-    cover_art_hint: coverArtHint,
     audio_url: audioUrl,
     audio_sources: audioSources,
     cover_art_sources: coverArtSources,
@@ -764,9 +763,9 @@ function mapPublicPodcast(row) {
     created_at: toIsoString(row.created_at),
     artist: artists.map((entry) => entry.name),
     categories: categories.map((entry) => entry.name),
+    platforms: platforms.map((entry) => entry.name),
     // Camel-case aliases used by src/lib/data.ts / src/lib/types.ts.
     coverArt,
-    coverArtHint,
     audioUrl,
     audioSources,
     coverArtSources
@@ -809,6 +808,7 @@ function mapPublicTaxonomy(row, podcasts) {
 function mapAdminPodcast(row) {
   const artists = extractRelations(row, "artists");
   const categories = extractRelations(row, "categories");
+  const platforms = extractRelations(row, "platforms");
   return {
     id: String(row.id ?? ""),
     title: stringOr(row.title, ""),
@@ -816,8 +816,9 @@ function mapAdminPodcast(row) {
     artist_uuids: artists.map((entry) => entry.uuid).filter(Boolean),
     categories: categories.map((entry) => entry.name),
     category_uuids: categories.map((entry) => entry.uuid).filter(Boolean),
+    platforms: platforms.map((entry) => entry.name),
+    platform_ids: platforms.map((entry) => entry.uuid).filter(Boolean),
     coverArt: stringOr(row.cover_art, ""),
-    coverArtHint: stringOr(row.cover_art_hint, ""),
     audioUrl: stringOr(row.audio_url, ""),
     duration: toDuration(row.duration),
     audioSources: normalizeStringArray(row.audio_sources),
@@ -849,6 +850,15 @@ function mapAdminTaxonomy(row) {
     image_url: nullableString(row.image_url),
     created_at: toIsoString(row.created_at),
     podcast_count: count ?? 0
+  };
+}
+function mapAdminPlatform(row) {
+  return {
+    uuid: String(row.uuid ?? ""),
+    name: stringOr(row.name, ""),
+    description: stringOr(row.description, ""),
+    image_url: nullableString(row.image_url),
+    created_at: toIsoString(row.created_at)
   };
 }
 
@@ -4918,6 +4928,15 @@ function isUuid(value) {
   return typeof value === "string" && UUID_PATTERN.test(value);
 }
 var uuidSchema = z.string().trim().regex(UUID_PATTERN, "Invalid UUID");
+var POSITIVE_INTEGER_ID_PATTERN = /^[1-9]\d{0,17}$/;
+function isPositiveIntegerId(value) {
+  return typeof value === "string" && POSITIVE_INTEGER_ID_PATTERN.test(value);
+}
+var positiveIntegerIdSchema = z.string().trim().regex(POSITIVE_INTEGER_ID_PATTERN, "Invalid ID");
+var bulkDeleteAuditLogsSchema = z.object({
+  ids: z.array(positiveIntegerIdSchema).min(1).max(500)
+}).strict();
+var deleteAllAuditLogsSchema = z.object({ confirm: z.literal(true) }).strict();
 function hasUnsafeUrlCharacters(value) {
   for (let index = 0; index < value.length; index += 1) {
     const code = value.charCodeAt(index);
@@ -4938,8 +4957,29 @@ function isHttpsUrl(value) {
   return parsed.protocol === "https:" && parsed.hostname.length > 0 && parsed.username === "" && parsed.password === "";
 }
 var httpsUrlSchema = z.string().trim().min(1, "URL is required").max(2048).refine(isHttpsUrl, "Must be a valid https URL");
+function hasJoinedUrl(value) {
+  const lower = value.toLowerCase();
+  return lower.indexOf("https://", 8) !== -1 || lower.includes("http://");
+}
+function isValidMirrorUrl(value) {
+  return isHttpsUrl(value) && !hasJoinedUrl(value);
+}
+function normalizeMirrorUrlList(values, primaryUrl) {
+  if (values === void 0) return void 0;
+  const primary = primaryUrl?.trim() ?? "";
+  const seen = /* @__PURE__ */ new Set();
+  const result = [];
+  for (const raw of values) {
+    const value = raw.trim();
+    if (!value) continue;
+    if (primary && value === primary) continue;
+    if (seen.has(value)) continue;
+    seen.add(value);
+    result.push(value);
+  }
+  return result;
+}
 var descriptionSchema = z.string().max(1e4).nullish();
-var hintSchema = z.string().max(1e3).nullish();
 var durationSchema = z.number().int().min(0).max(2147483647).nullish();
 var optionalHttpsUrlSchema = z.union([z.literal(""), z.null(), httpsUrlSchema]).optional();
 var dateStringSchema = z.string().trim().min(1).max(64).refine((value) => !Number.isNaN(new Date(value).getTime()), {
@@ -4954,33 +4994,63 @@ function uniqueUuidListSchema(min) {
 var optionalUuidListSchema = uniqueUuidListSchema(0);
 var requiredArtistUuidListSchema = uniqueUuidListSchema(1);
 var requiredCategoryUuidListSchema = uniqueUuidListSchema(1);
+var requiredPlatformIdListSchema = uniqueUuidListSchema(1);
+function normalizePodcastMirrors(data, ctx) {
+  const audioSources = data.audio_sources !== void 0 ? normalizeMirrorUrlList(data.audio_sources, data.audio_url) : void 0;
+  const coverArtSources = data.cover_art_sources !== void 0 ? normalizeMirrorUrlList(data.cover_art_sources, data.cover_art) : void 0;
+  const result = { ...data };
+  if (audioSources !== void 0) result.audio_sources = audioSources;
+  if (coverArtSources !== void 0) result.cover_art_sources = coverArtSources;
+  const validateMirrors = (field, values) => {
+    if (values === void 0) return;
+    if (values.length > 100) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: [field],
+        message: `${field} cannot contain more than 100 URLs`
+      });
+    }
+    values.forEach((value, index) => {
+      if (!isValidMirrorUrl(value)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [field, index],
+          message: `${field} must contain only valid https URLs`
+        });
+      }
+    });
+  };
+  validateMirrors("audio_sources", audioSources);
+  validateMirrors("cover_art_sources", coverArtSources);
+  return result;
+}
 var podcastShape = {
   id: uuidSchema.optional(),
   title: z.string().trim().min(1, "Title is required").max(500),
   artist_uuids: requiredArtistUuidListSchema,
   category_uuids: requiredCategoryUuidListSchema,
+  platform_ids: requiredPlatformIdListSchema,
   cover_art: httpsUrlSchema,
-  cover_art_hint: hintSchema,
   audio_url: httpsUrlSchema,
-  audio_sources: z.array(httpsUrlSchema).max(100).optional(),
-  cover_art_sources: z.array(httpsUrlSchema).max(100).optional(),
+  audio_sources: z.array(z.string()).optional(),
+  cover_art_sources: z.array(z.string()).optional(),
   duration: durationSchema,
   created_at: optionalDateStringSchema
 };
-var createPodcastSchema = z.object(podcastShape).strict();
+var createPodcastSchema = z.object(podcastShape).strict().transform((data, ctx) => normalizePodcastMirrors(data, ctx));
 var updatePodcastSchema = z.object({
   id: uuidSchema.optional(),
   title: z.string().trim().min(1, "Title is required").max(500).optional(),
   artist_uuids: optionalUuidListSchema.optional(),
   category_uuids: optionalUuidListSchema.optional(),
+  platform_ids: optionalUuidListSchema.optional(),
   cover_art: httpsUrlSchema.optional(),
-  cover_art_hint: hintSchema,
   audio_url: httpsUrlSchema.optional(),
-  audio_sources: z.array(httpsUrlSchema).max(100).optional(),
-  cover_art_sources: z.array(httpsUrlSchema).max(100).optional(),
+  audio_sources: z.array(z.string()).optional(),
+  cover_art_sources: z.array(z.string()).optional(),
   duration: durationSchema,
   created_at: optionalDateStringSchema
-}).strict();
+}).strict().transform((data, ctx) => normalizePodcastMirrors(data, ctx));
 var playlistShape = {
   id: uuidSchema.optional(),
   name: z.string().trim().min(1, "Name is required").max(500),
@@ -5021,6 +5091,14 @@ var updateArtistSchema = z.object({
 }).strict();
 var createCategorySchema = z.object({ uuid: uuidSchema.optional(), ...entityShape }).strict();
 var updateCategorySchema = z.object({
+  uuid: uuidSchema.optional(),
+  name: z.string().trim().min(1, "Name is required").max(500).optional(),
+  description: descriptionSchema,
+  image_url: optionalHttpsUrlSchema,
+  created_at: optionalDateStringSchema
+}).strict();
+var createPlatformSchema = z.object({ uuid: uuidSchema.optional(), ...entityShape }).strict();
+var updatePlatformSchema = z.object({
   uuid: uuidSchema.optional(),
   name: z.string().trim().min(1, "Name is required").max(500).optional(),
   description: descriptionSchema,
@@ -5137,11 +5215,11 @@ function resultCount(rows, fallback) {
 function podcastSelectColumns(publicOnly) {
   const artistFilter = publicOnly ? "AND a.created_at <= now()" : "";
   const categoryFilter = publicOnly ? "AND c.created_at <= now()" : "";
+  const platformFilter = publicOnly ? "AND pf.created_at <= now()" : "";
   return `
     p.id::text AS id,
     p.title,
     p.cover_art,
-    p.cover_art_hint,
     p.audio_url,
     p.audio_sources,
     p.cover_art_sources,
@@ -5166,7 +5244,17 @@ function podcastSelectColumns(publicOnly) {
       JOIN categories c ON c.uuid = pc.category_uuid
       WHERE pc.podcast_id = p.id
         ${categoryFilter}
-    ), '[]'::jsonb) AS categories
+    ), '[]'::jsonb) AS categories,
+    COALESCE((
+      SELECT jsonb_agg(
+        jsonb_build_object('uuid', pf.uuid::text, 'name', pf.name)
+        ORDER BY pf.name ASC, pf.uuid ASC
+      )
+      FROM podcast_platforms pp
+      JOIN platforms pf ON pf.uuid = pp.platform_id
+      WHERE pp.podcast_id = p.id
+        ${platformFilter}
+    ), '[]'::jsonb) AS platforms
   `;
 }
 var PODCAST_SELECT_COLUMNS = podcastSelectColumns(false);
@@ -5192,10 +5280,8 @@ function addParam(values, value) {
   values.push(value);
   return `$${values.length}`;
 }
-function normalizeOptionalText(value) {
-  if (value === null || value === void 0) return null;
-  const trimmed = value.trim();
-  return trimmed ? trimmed : null;
+function sameStringList(left, right) {
+  return left.length === right.length && left.every((value, index) => value === right[index]);
 }
 function requestIdFor(request) {
   const raw = request.headers.get("x-request-id");
@@ -5273,6 +5359,148 @@ async function appendAuditLog(tx, admin, action, targetTable, targetId, beforeSu
   );
   expectAffected(result, 1);
 }
+var AUDIT_LOG_DEFAULT_LIMIT = 25;
+var AUDIT_LOG_MAX_LIMIT = 100;
+function textOrNull(value) {
+  if (value === null || value === void 0) return null;
+  if (typeof value === "string") return value;
+  if (value instanceof Date) return value.toISOString();
+  return String(value);
+}
+function jsonSummary(value) {
+  if (typeof value !== "string") return value ?? null;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
+  }
+}
+function mapAuditLogRow(row) {
+  return {
+    id: String(row.id ?? ""),
+    actor_user_id: textOrNull(row.actor_user_id),
+    actor_name: textOrNull(row.actor_name),
+    actor_email: textOrNull(row.actor_email),
+    action: String(row.action ?? ""),
+    target_table: String(row.target_table ?? ""),
+    target_id: String(row.target_id ?? ""),
+    before_summary: jsonSummary(row.before_summary),
+    after_summary: jsonSummary(row.after_summary),
+    request_id: textOrNull(row.request_id),
+    created_at: textOrNull(row.created_at) ?? ""
+  };
+}
+function requireSuperAdmin(admin) {
+  if (admin.adminRole !== "super_admin") {
+    throw new ApiError(403, "forbidden");
+  }
+}
+function isInsufficientPrivilege(error) {
+  if (error && typeof error === "object" && error.code === "42501") {
+    return true;
+  }
+  return error instanceof Error && /permission denied/i.test(error.message);
+}
+async function runAuditDelete(work) {
+  try {
+    return await work();
+  } catch (error) {
+    if (isInsufficientPrivilege(error)) {
+      throw new ApiError(500, "delete_not_permitted");
+    }
+    throw error;
+  }
+}
+async function listAdminAuditLogs(db, url) {
+  const pagination = parsePagination(
+    url,
+    AUDIT_LOG_DEFAULT_LIMIT,
+    AUDIT_LOG_MAX_LIMIT
+  );
+  const whereValues = [];
+  const clauses = [];
+  const targetTable = parseStringParam(url, "target_table", 100);
+  if (targetTable !== null) {
+    const param = addParam(whereValues, targetTable);
+    clauses.push(`al.target_table = ${param}`);
+  }
+  const action = parseStringParam(url, "action", 100);
+  if (action !== null) {
+    const param = addParam(whereValues, action);
+    clauses.push(`al.action = ${param}`);
+  }
+  const search = parseSearch(url);
+  if (search !== null) {
+    const pattern = addParam(whereValues, `%${search}%`);
+    clauses.push(`(al.target_id ILIKE ${pattern} OR al.action ILIKE ${pattern})`);
+  }
+  const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+  const listValues = [...whereValues];
+  const limitParam = addParam(listValues, pagination.limit);
+  const offsetParam = addParam(listValues, pagination.offset);
+  const result = await db.query(
+    `
+      SELECT
+        al.id::text AS id,
+        al.actor_user_id::text AS actor_user_id,
+        u.display_name AS actor_name,
+        u.email AS actor_email,
+        al.action,
+        al.target_table,
+        al.target_id,
+        al.before_summary,
+        al.after_summary,
+        al.request_id,
+        al.created_at
+      FROM admin_audit_log al
+      LEFT JOIN public.app_users u ON u.id = al.actor_user_id
+      ${whereSql}
+      ORDER BY al.created_at DESC, al.id DESC
+      LIMIT ${limitParam} OFFSET ${offsetParam}
+    `,
+    listValues
+  );
+  const countResult = await db.query(
+    `
+      SELECT count(*)::int AS count
+      FROM admin_audit_log al
+      ${whereSql}
+    `,
+    whereValues
+  );
+  const total = resultCount(countResult.rows, result.rows.length);
+  const page = Math.floor(pagination.offset / pagination.limit) + 1;
+  return {
+    items: result.rows.map(mapAuditLogRow),
+    total,
+    page,
+    limit: pagination.limit
+  };
+}
+async function deleteAdminAuditLog(db, id) {
+  return runAuditDelete(async () => {
+    const result = await db.query(
+      "DELETE FROM admin_audit_log WHERE id = $1::bigint",
+      [id]
+    );
+    return affectedCount(result);
+  });
+}
+async function deleteAdminAuditLogs(db, ids) {
+  return runAuditDelete(async () => {
+    const result = await db.query(
+      "DELETE FROM admin_audit_log WHERE id = ANY($1::bigint[])",
+      [ids]
+    );
+    return affectedCount(result);
+  });
+}
+async function deleteAllAdminAuditLogs(db) {
+  return runAuditDelete(async () => {
+    const result = await db.query("DELETE FROM admin_audit_log");
+    return affectedCount(result);
+  });
+}
 function mapPodcastList(rows) {
   return rows.map(mapAdminPodcast);
 }
@@ -5314,6 +5542,13 @@ async function listAdminPodcasts(db, url) {
         JOIN categories c_search ON c_search.uuid = pc_search.category_uuid
         WHERE pc_search.podcast_id = p.id
           AND c_search.name ILIKE ${pattern}
+      )
+      OR EXISTS (
+        SELECT 1
+        FROM podcast_platforms pp_search
+        JOIN platforms pf_search ON pf_search.uuid = pp_search.platform_id
+        WHERE pp_search.podcast_id = p.id
+          AND pf_search.name ILIKE ${pattern}
       )
     )`);
   }
@@ -5371,24 +5606,35 @@ async function insertPodcastCategoryLinks(tx, podcastId, categoryUuids) {
   );
   expectAffected(result, categoryUuids.length);
 }
+async function insertPodcastPlatformLinks(tx, podcastId, platformIds) {
+  const result = await tx.query(
+    `
+      INSERT INTO podcast_platforms (podcast_id, platform_id)
+      SELECT $1::uuid, t.platform_id
+      FROM unnest($2::uuid[]) AS t(platform_id)
+      RETURNING podcast_id
+    `,
+    [podcastId, platformIds]
+  );
+  expectAffected(result, platformIds.length);
+}
 async function createPodcastInTransaction(tx, admin, data, requestId) {
   const id = data.id ?? (0, import_node_crypto2.randomUUID)();
   const createdAt = parseOptionalDateToIso(data.created_at) ?? (/* @__PURE__ */ new Date()).toISOString();
   const insertResult = await tx.query(
     `
       INSERT INTO podcasts
-        (id, title, cover_art, cover_art_hint, audio_url,
+        (id, title, cover_art, audio_url,
          audio_sources, cover_art_sources, duration, created_at)
       VALUES
-        ($1::uuid, $2, $3, $4, $5,
-         $6::text[], $7::text[], $8, $9::timestamptz)
+        ($1::uuid, $2, $3, $4,
+         $5::text[], $6::text[], $7, $8::timestamptz)
       RETURNING id::text AS id
     `,
     [
       id,
       data.title,
       data.cover_art,
-      normalizeOptionalText(data.cover_art_hint),
       data.audio_url,
       data.audio_sources ?? [],
       data.cover_art_sources ?? [],
@@ -5399,6 +5645,7 @@ async function createPodcastInTransaction(tx, admin, data, requestId) {
   expectAffected(insertResult, 1);
   await insertPodcastArtistLinks(tx, id, data.artist_uuids);
   await insertPodcastCategoryLinks(tx, id, data.category_uuids);
+  await insertPodcastPlatformLinks(tx, id, data.platform_ids);
   const created = await selectAdminPodcastById(tx, id);
   if (!created) throw new ApiError(500, "write_failed");
   await appendAuditLog(
@@ -5421,9 +5668,6 @@ function buildPodcastAssignments(data, values) {
   };
   if (data.title !== void 0) add("title", data.title);
   if (data.cover_art !== void 0) add("cover_art", data.cover_art);
-  if (data.cover_art_hint !== void 0) {
-    add("cover_art_hint", normalizeOptionalText(data.cover_art_hint));
-  }
   if (data.audio_url !== void 0) add("audio_url", data.audio_url);
   if (data.audio_sources !== void 0) {
     add("audio_sources", data.audio_sources, "::text[]");
@@ -5439,16 +5683,43 @@ function buildPodcastAssignments(data, values) {
   return assignments;
 }
 async function updatePodcastInTransaction(tx, admin, id, data, requestId) {
-  const values = [];
-  const assignments = buildPodcastAssignments(data, values);
-  const hasFieldUpdates = assignments.length > 0;
-  const hasRelationUpdates = data.artist_uuids !== void 0 || data.category_uuids !== void 0;
+  const hasFieldUpdates = data.title !== void 0 || data.cover_art !== void 0 || data.audio_url !== void 0 || data.audio_sources !== void 0 || data.cover_art_sources !== void 0 || data.duration !== void 0 || data.created_at !== void 0 && parseOptionalDateToIso(data.created_at) !== null;
+  const hasRelationUpdates = data.artist_uuids !== void 0 || data.category_uuids !== void 0 || data.platform_ids !== void 0;
   if (!hasFieldUpdates && !hasRelationUpdates) {
     throw new ApiError(400, "invalid_request");
   }
   const before = await selectAdminPodcastById(tx, id);
   if (!before) throw new ApiError(404, "not_found");
-  if (hasFieldUpdates) {
+  const normalizedData = { ...data };
+  if (data.audio_sources !== void 0) {
+    normalizedData.audio_sources = normalizeMirrorUrlList(
+      data.audio_sources,
+      data.audio_url ?? before.audioUrl
+    ) ?? [];
+  } else if (data.audio_url !== void 0) {
+    const cleaned = normalizeMirrorUrlList(before.audioSources, data.audio_url) ?? [];
+    if (!sameStringList(cleaned, before.audioSources)) {
+      normalizedData.audio_sources = cleaned;
+    }
+  }
+  if (data.cover_art_sources !== void 0) {
+    normalizedData.cover_art_sources = normalizeMirrorUrlList(
+      data.cover_art_sources,
+      data.cover_art ?? before.coverArt
+    ) ?? [];
+  } else if (data.cover_art !== void 0) {
+    const cleaned = normalizeMirrorUrlList(before.coverArtSources, data.cover_art) ?? [];
+    if (!sameStringList(cleaned, before.coverArtSources)) {
+      normalizedData.cover_art_sources = cleaned;
+    }
+  }
+  const values = [];
+  const assignments = buildPodcastAssignments(normalizedData, values);
+  const hasNormalizedFieldUpdates = assignments.length > 0;
+  if (!hasNormalizedFieldUpdates && !hasRelationUpdates) {
+    throw new ApiError(400, "invalid_request");
+  }
+  if (hasNormalizedFieldUpdates) {
     const idParam = addParam(values, id);
     const updateResult = await tx.query(
       `
@@ -5461,21 +5732,30 @@ async function updatePodcastInTransaction(tx, admin, id, data, requestId) {
     );
     expectAffected(updateResult, 1);
   }
-  if (data.artist_uuids !== void 0) {
+  if (normalizedData.artist_uuids !== void 0) {
     await tx.query("DELETE FROM podcast_artists WHERE podcast_id = $1::uuid", [
       id
     ]);
-    if (data.artist_uuids.length > 0) {
-      await insertPodcastArtistLinks(tx, id, data.artist_uuids);
+    if (normalizedData.artist_uuids.length > 0) {
+      await insertPodcastArtistLinks(tx, id, normalizedData.artist_uuids);
     }
   }
-  if (data.category_uuids !== void 0) {
+  if (normalizedData.category_uuids !== void 0) {
     await tx.query(
       "DELETE FROM podcast_categories WHERE podcast_id = $1::uuid",
       [id]
     );
-    if (data.category_uuids.length > 0) {
-      await insertPodcastCategoryLinks(tx, id, data.category_uuids);
+    if (normalizedData.category_uuids.length > 0) {
+      await insertPodcastCategoryLinks(tx, id, normalizedData.category_uuids);
+    }
+  }
+  if (normalizedData.platform_ids !== void 0) {
+    await tx.query(
+      "DELETE FROM podcast_platforms WHERE podcast_id = $1::uuid",
+      [id]
+    );
+    if (normalizedData.platform_ids.length > 0) {
+      await insertPodcastPlatformLinks(tx, id, normalizedData.platform_ids);
     }
   }
   const after = await selectAdminPodcastById(tx, id);
@@ -5503,6 +5783,9 @@ async function deletePodcastInTransaction(tx, admin, id, requestId) {
     id
   ]);
   await tx.query("DELETE FROM podcast_categories WHERE podcast_id = $1::uuid", [
+    id
+  ]);
+  await tx.query("DELETE FROM podcast_platforms WHERE podcast_id = $1::uuid", [
     id
   ]);
   const deleteResult = await tx.query(
@@ -6003,9 +6286,158 @@ async function deleteTaxonomyInTransaction(tx, admin, resource, uuid, requestId)
   );
   return { success: true, id: uuid };
 }
+var PLATFORM_SELECT_SQL = `
+  SELECT
+    t.uuid::text AS uuid,
+    t.name,
+    t.description,
+    t.image_url,
+    t.created_at
+  FROM platforms t
+`;
+async function selectAdminPlatformById(db, uuid) {
+  const result = await db.query(
+    `
+      ${PLATFORM_SELECT_SQL}
+      WHERE t.uuid = $1::uuid
+      LIMIT 1
+    `,
+    [uuid]
+  );
+  const row = result.rows[0];
+  return row ? mapAdminPlatform(row) : null;
+}
+async function listAdminPlatforms(db, url) {
+  const query = parseAdminList(url, {
+    created_at: "t.created_at",
+    name: "t.name"
+  });
+  const whereValues = [];
+  const clauses = [];
+  if (query.search !== null) {
+    const pattern = addParam(whereValues, `%${query.search}%`);
+    clauses.push(`(t.name ILIKE ${pattern} OR t.description ILIKE ${pattern})`);
+  }
+  const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+  const listValues = [...whereValues];
+  const limitParam = addParam(listValues, query.pagination.limit);
+  const offsetParam = addParam(listValues, query.pagination.offset);
+  const direction = sortedDirection(query.orderBy);
+  const result = await db.query(
+    `
+      ${PLATFORM_SELECT_SQL}
+      ${whereSql}
+      ORDER BY ${query.orderBy}, t.uuid ${direction}
+      LIMIT ${limitParam} OFFSET ${offsetParam}
+    `,
+    listValues
+  );
+  const items = result.rows.map(mapAdminPlatform);
+  let count = items.length;
+  if (query.pagination.paginated) {
+    const countResult = await db.query(
+      `
+        SELECT count(*)::int AS count
+        FROM platforms t
+        ${whereSql}
+      `,
+      whereValues
+    );
+    count = resultCount(countResult.rows, items.length);
+  }
+  return { items, count, paginated: query.pagination.paginated };
+}
+async function createPlatformInTransaction(tx, admin, data, requestId) {
+  const uuid = data.uuid ?? (0, import_node_crypto2.randomUUID)();
+  const createdAt = parseOptionalDateToIso(data.created_at) ?? (/* @__PURE__ */ new Date()).toISOString();
+  const insertResult = await tx.query(
+    `
+      INSERT INTO platforms
+        (uuid, name, description, image_url, created_at)
+      VALUES ($1::uuid, $2, $3, $4, $5::timestamptz)
+      RETURNING uuid::text AS uuid
+    `,
+    [
+      uuid,
+      data.name,
+      data.description ?? "",
+      data.image_url ? data.image_url : null,
+      createdAt
+    ]
+  );
+  expectAffected(insertResult, 1);
+  const created = await selectAdminPlatformById(tx, uuid);
+  if (!created) throw new ApiError(500, "write_failed");
+  await appendAuditLog(
+    tx,
+    admin,
+    "create",
+    "platforms",
+    uuid,
+    null,
+    created,
+    requestId
+  );
+  return created;
+}
+async function updatePlatformInTransaction(tx, admin, uuid, data, requestId) {
+  const values = [];
+  const assignments = buildTaxonomyAssignments(data, values);
+  if (assignments.length === 0) throw new ApiError(400, "invalid_request");
+  const before = await selectAdminPlatformById(tx, uuid);
+  if (!before) throw new ApiError(404, "not_found");
+  const idParam = addParam(values, uuid);
+  const updateResult = await tx.query(
+    `
+      UPDATE platforms
+      SET ${assignments.join(", ")}
+      WHERE uuid = ${idParam}::uuid
+      RETURNING uuid::text AS uuid
+    `,
+    values
+  );
+  expectAffected(updateResult, 1);
+  const after = await selectAdminPlatformById(tx, uuid);
+  if (!after) throw new ApiError(500, "write_failed");
+  await appendAuditLog(
+    tx,
+    admin,
+    "update",
+    "platforms",
+    uuid,
+    before,
+    after,
+    requestId
+  );
+  return after;
+}
+async function deletePlatformInTransaction(tx, admin, uuid, requestId) {
+  const before = await selectAdminPlatformById(tx, uuid);
+  if (!before) throw new ApiError(404, "not_found");
+  const deleteResult = await tx.query(
+    `
+      DELETE FROM platforms
+      WHERE uuid = $1::uuid
+      RETURNING uuid::text AS uuid
+    `,
+    [uuid]
+  );
+  expectAffected(deleteResult, 1);
+  await appendAuditLog(
+    tx,
+    admin,
+    "delete",
+    "platforms",
+    uuid,
+    before,
+    null,
+    requestId
+  );
+  return { success: true, id: uuid };
+}
 function parseAdminPath(segments) {
   const resource = segments[2];
-  if (resource !== "podcasts" && resource !== "playlists" && resource !== "artists" && resource !== "categories") {
+  if (resource !== "podcasts" && resource !== "playlists" && resource !== "artists" && resource !== "categories" && resource !== "platforms") {
     throw new ApiError(404, "not_found");
   }
   if (segments.length === 3) {
@@ -6041,6 +6473,14 @@ async function routeAdminCollection(request, appOrigin, url, resource, db, admin
         await listAdminPlaylists(db, url)
       );
     }
+    if (resource === "platforms") {
+      return listResponse(
+        request,
+        appOrigin,
+        "platforms",
+        await listAdminPlatforms(db, url)
+      );
+    }
     return listResponse(
       request,
       appOrigin,
@@ -6067,6 +6507,13 @@ async function routeAdminCollection(request, appOrigin, url, resource, db, admin
     );
     return jsonResponse(request, appOrigin, created2, 201);
   }
+  if (resource === "platforms") {
+    const data2 = parseBody(createPlatformSchema, body);
+    const created2 = await runTransaction(
+      (tx) => createPlatformInTransaction(tx, admin, data2, requestId)
+    );
+    return jsonResponse(request, appOrigin, created2, 201);
+  }
   const data = parseBody(
     resource === "artists" ? createArtistSchema : createCategorySchema,
     body
@@ -6088,6 +6535,11 @@ async function routeAdminItem(request, appOrigin, resource, id, db, admin, runTr
       if (!playlist) throw new ApiError(404, "not_found");
       return jsonResponse(request, appOrigin, playlist, 200);
     }
+    if (resource === "platforms") {
+      const platform = await selectAdminPlatformById(db, id);
+      if (!platform) throw new ApiError(404, "not_found");
+      return jsonResponse(request, appOrigin, platform, 200);
+    }
     const taxonomy = await selectAdminTaxonomyById(db, resource, id);
     if (!taxonomy) throw new ApiError(404, "not_found");
     return jsonResponse(request, appOrigin, taxonomy, 200);
@@ -6103,6 +6555,12 @@ async function routeAdminItem(request, appOrigin, resource, id, db, admin, runTr
     if (resource === "playlists") {
       const result2 = await runTransaction(
         (tx) => deletePlaylistInTransaction(tx, admin, id, requestId)
+      );
+      return jsonResponse(request, appOrigin, result2, 200);
+    }
+    if (resource === "platforms") {
+      const result2 = await runTransaction(
+        (tx) => deletePlatformInTransaction(tx, admin, id, requestId)
       );
       return jsonResponse(request, appOrigin, result2, 200);
     }
@@ -6125,6 +6583,13 @@ async function routeAdminItem(request, appOrigin, resource, id, db, admin, runTr
       const data2 = parseBody(updatePlaylistSchema, body);
       const updated2 = await runTransaction(
         (tx) => updatePlaylistInTransaction(tx, admin, id, data2, requestId)
+      );
+      return jsonResponse(request, appOrigin, updated2, 200);
+    }
+    if (resource === "platforms") {
+      const data2 = parseBody(updatePlatformSchema, body);
+      const updated2 = await runTransaction(
+        (tx) => updatePlatformInTransaction(tx, admin, id, data2, requestId)
       );
       return jsonResponse(request, appOrigin, updated2, 200);
     }
@@ -6155,6 +6620,49 @@ async function routePlaylistReorder(request, appOrigin, id, admin, runTransactio
   );
   return jsonResponse(request, appOrigin, playlist, 200);
 }
+async function routeAdminAuditLogs(request, appOrigin, url, segments, db, admin) {
+  if (segments.length === 3) {
+    if (request.method === "GET") {
+      return jsonResponse(
+        request,
+        appOrigin,
+        await listAdminAuditLogs(db, url),
+        200
+      );
+    }
+    if (request.method === "DELETE") {
+      requireSuperAdmin(admin);
+      const body = await readJsonBody(request);
+      parseBody(deleteAllAuditLogsSchema, body);
+      const deletedCount = await deleteAllAdminAuditLogs(db);
+      return jsonResponse(request, appOrigin, { deletedCount }, 200);
+    }
+    return methodNotAllowed(request, appOrigin, "GET, DELETE, OPTIONS");
+  }
+  if (segments.length === 4 && segments[3] === "bulk-delete") {
+    if (request.method !== "POST") {
+      return methodNotAllowed(request, appOrigin, "POST, OPTIONS");
+    }
+    requireSuperAdmin(admin);
+    const body = await readJsonBody(request);
+    const data = parseBody(bulkDeleteAuditLogsSchema, body);
+    const ids = [...new Set(data.ids)];
+    const deletedCount = await deleteAdminAuditLogs(db, ids);
+    return jsonResponse(request, appOrigin, { deletedCount }, 200);
+  }
+  if (segments.length === 4) {
+    if (request.method !== "DELETE") {
+      return methodNotAllowed(request, appOrigin, "DELETE, OPTIONS");
+    }
+    requireSuperAdmin(admin);
+    const id = segments[3];
+    if (!isPositiveIntegerId(id)) throw new ApiError(400, "invalid_id");
+    const deletedCount = await deleteAdminAuditLog(db, id);
+    if (deletedCount === 0) throw new ApiError(404, "not_found");
+    return jsonResponse(request, appOrigin, { deletedCount, id }, 200);
+  }
+  throw new ApiError(404, "not_found");
+}
 async function handleAdminRequest(request, appOrigin, db, options = {}) {
   try {
     const admin = await requireAdminSession(request, {
@@ -6168,6 +6676,16 @@ async function handleAdminRequest(request, appOrigin, db, options = {}) {
     const segments = decodePathSegments(url.pathname);
     if (segments[0] !== "api" || segments[1] !== "admin") {
       throw new ApiError(404, "not_found");
+    }
+    if (segments[2] === "audit-logs") {
+      return await routeAdminAuditLogs(
+        request,
+        appOrigin,
+        url,
+        segments,
+        db,
+        admin
+      );
     }
     const path = parseAdminPath(segments);
     const runTransaction = buildTransactionRunner(db, options);
@@ -6260,20 +6778,26 @@ function getPublicPool(env = import_node_process6.default.env) {
 // functions/api/public.ts
 var PUBLIC_DEFAULT_LIMIT = 200;
 var PUBLIC_MAX_LIMIT = 2e3;
+var PUBLIC_CACHE_CONTROL = "public, s-maxage=60, stale-while-revalidate=300";
 function addParam2(values, value) {
   values.push(value);
   return `$${values.length}`;
 }
+function publicJsonResponse(request, appOrigin, body, status = 200) {
+  return jsonResponse(request, appOrigin, body, status, {
+    "Cache-Control": PUBLIC_CACHE_CONTROL
+  });
+}
 function listResponse2(request, appOrigin, key, result) {
   if (result.paginated) {
-    return jsonResponse(
+    return publicJsonResponse(
       request,
       appOrigin,
       { [key]: result.items, count: result.count },
       200
     );
   }
-  return jsonResponse(request, appOrigin, result.items, 200);
+  return publicJsonResponse(request, appOrigin, result.items, 200);
 }
 function buildPublicPodcastWhere(url, values) {
   const clauses = ["p.created_at <= now()"];
@@ -6297,6 +6821,14 @@ function buildPublicPodcastWhere(url, values) {
         WHERE pc_search.podcast_id = p.id
           AND c_search.created_at <= now()
           AND c_search.name ILIKE ${pattern}
+      )
+      OR EXISTS (
+        SELECT 1
+        FROM podcast_platforms pp_search
+        JOIN platforms pf_search ON pf_search.uuid = pp_search.platform_id
+        WHERE pp_search.podcast_id = p.id
+          AND pf_search.created_at <= now()
+          AND pf_search.name ILIKE ${pattern}
       )
     )`);
   }
@@ -6624,6 +7156,106 @@ async function getPublicCategory(db, uuid) {
   );
   return mapPublicTaxonomy(row, podcastResult.rows.map(mapPublicPodcast));
 }
+async function listPublicPlatforms(db, url) {
+  const pagination = parsePagination(
+    url,
+    PUBLIC_DEFAULT_LIMIT,
+    PUBLIC_MAX_LIMIT
+  );
+  const rowsResult = await db.query(
+    `
+      SELECT
+        pf.uuid::text AS uuid,
+        pf.name,
+        pf.description,
+        pf.image_url,
+        pf.created_at
+      FROM platforms pf
+      WHERE pf.created_at <= now()
+      ORDER BY pf.name ASC, pf.uuid ASC
+      LIMIT $1 OFFSET $2
+    `,
+    [pagination.limit, pagination.offset]
+  );
+  const rows = rowsResult.rows;
+  const podcastsByPlatform = /* @__PURE__ */ new Map();
+  const platformIds = rows.map(
+    (row) => typeof row.uuid === "string" ? row.uuid : String(row.uuid ?? "")
+  ).filter(Boolean);
+  if (platformIds.length > 0) {
+    const podcastResult = await db.query(
+      `
+        SELECT
+          pp.platform_id::text AS relation_uuid,
+          pp.platform_id::text AS platform_id,
+          ${PUBLIC_PODCAST_SELECT_COLUMNS}
+        FROM podcast_platforms pp
+        JOIN podcasts p ON p.id = pp.podcast_id
+        JOIN platforms pf ON pf.uuid = pp.platform_id
+        WHERE pp.platform_id = ANY($1::uuid[])
+          AND p.created_at <= now()
+          AND pf.created_at <= now()
+        ORDER BY p.created_at DESC, p.id DESC
+      `,
+      [platformIds]
+    );
+    for (const row of podcastResult.rows) {
+      const key = String(row.relation_uuid ?? row.platform_id ?? "");
+      if (!key) continue;
+      const list = podcastsByPlatform.get(key);
+      const podcast = mapPublicPodcast(row);
+      if (list) {
+        list.push(podcast);
+      } else {
+        podcastsByPlatform.set(key, [podcast]);
+      }
+    }
+  }
+  const items = rows.map(
+    (row) => mapPublicTaxonomy(row, podcastsByPlatform.get(String(row.uuid ?? "")) ?? [])
+  );
+  let count = items.length;
+  if (pagination.paginated) {
+    const countResult = await db.query(
+      "SELECT count(*)::int AS count FROM platforms pf WHERE pf.created_at <= now()"
+    );
+    count = resultCount(countResult.rows, items.length);
+  }
+  return { items, count, paginated: pagination.paginated };
+}
+async function getPublicPlatform(db, uuid) {
+  const platformResult = await db.query(
+    `
+      SELECT
+        pf.uuid::text AS uuid,
+        pf.name,
+        pf.description,
+        pf.image_url,
+        pf.created_at
+      FROM platforms pf
+      WHERE pf.uuid = $1::uuid
+        AND pf.created_at <= now()
+      LIMIT 1
+    `,
+    [uuid]
+  );
+  const row = platformResult.rows[0];
+  if (!row) return null;
+  const podcastResult = await db.query(
+    `
+      SELECT ${PUBLIC_PODCAST_SELECT_COLUMNS}
+      FROM podcast_platforms pp
+      JOIN podcasts p ON p.id = pp.podcast_id
+      JOIN platforms pf ON pf.uuid = pp.platform_id
+      WHERE pp.platform_id = $1::uuid
+        AND p.created_at <= now()
+        AND pf.created_at <= now()
+      ORDER BY p.created_at DESC, p.id DESC
+    `,
+    [uuid]
+  );
+  return mapPublicTaxonomy(row, podcastResult.rows.map(mapPublicPodcast));
+}
 async function listPublicPlaylists(db, url) {
   const pagination = parsePagination(
     url,
@@ -6727,7 +7359,7 @@ async function getPublicPlaylist(db, id) {
 }
 function validatePublicPath(segments) {
   const resource = segments[2];
-  if (resource !== "podcasts" && resource !== "artists" && resource !== "categories" && resource !== "playlists") {
+  if (resource !== "podcasts" && resource !== "artists" && resource !== "categories" && resource !== "platforms" && resource !== "playlists") {
     throw new ApiError(404, "not_found");
   }
   if (segments.length === 3) return { resource, id: null };
@@ -6760,7 +7392,7 @@ async function handlePublicRequest(request, appOrigin, db) {
       }
       const podcast = await getPublicPodcast(db, id);
       if (!podcast) throw new ApiError(404, "not_found");
-      return jsonResponse(request, appOrigin, podcast, 200);
+      return publicJsonResponse(request, appOrigin, podcast, 200);
     }
     if (resource === "artists") {
       if (id === null) {
@@ -6773,7 +7405,7 @@ async function handlePublicRequest(request, appOrigin, db) {
       }
       const artist = await getPublicArtist(db, id);
       if (!artist) throw new ApiError(404, "not_found");
-      return jsonResponse(request, appOrigin, artist, 200);
+      return publicJsonResponse(request, appOrigin, artist, 200);
     }
     if (resource === "categories") {
       if (id === null) {
@@ -6786,7 +7418,20 @@ async function handlePublicRequest(request, appOrigin, db) {
       }
       const category = await getPublicCategory(db, id);
       if (!category) throw new ApiError(404, "not_found");
-      return jsonResponse(request, appOrigin, category, 200);
+      return publicJsonResponse(request, appOrigin, category, 200);
+    }
+    if (resource === "platforms") {
+      if (id === null) {
+        return listResponse2(
+          request,
+          appOrigin,
+          "platforms",
+          await listPublicPlatforms(db, url)
+        );
+      }
+      const platform = await getPublicPlatform(db, id);
+      if (!platform) throw new ApiError(404, "not_found");
+      return publicJsonResponse(request, appOrigin, platform, 200);
     }
     if (id === null) {
       return listResponse2(
@@ -6798,7 +7443,7 @@ async function handlePublicRequest(request, appOrigin, db) {
     }
     const playlist = await getPublicPlaylist(db, id);
     if (!playlist) throw new ApiError(404, "not_found");
-    return jsonResponse(request, appOrigin, playlist, 200);
+    return publicJsonResponse(request, appOrigin, playlist, 200);
   } catch (error) {
     return apiErrorResponse(request, appOrigin, error, "public_api_failed");
   }

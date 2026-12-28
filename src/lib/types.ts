@@ -3,9 +3,9 @@ export type Podcast = {
   id: string;
   title: string;
   artist: string[];
+  platforms?: string[];
   categories: string[];
   coverArt: string;
-  coverArtHint: string;
   audioUrl: string;
   created_at: string;
   /**
@@ -16,6 +16,15 @@ export type Podcast = {
   audioSources?: string[] | null;
   /** Length in seconds, stored by the admin scan. Null when not known yet. */
   duration?: number | null;
+};
+
+export type Platform = {
+  uuid: string;
+  name: string;
+  description: string;
+  image_url: string | null;
+  podcast_count: number;
+  podcasts: Podcast[];
 };
 
 export type Playlist = {

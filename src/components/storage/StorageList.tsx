@@ -3,7 +3,12 @@ import { Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import PodcastCover from "@/components/podcasts/PodcastCover";
-import { formatBytes, formatRelativeTime, toBengaliDigits } from "@/lib/format";
+import {
+  formatBytes,
+  formatPodcastCredits,
+  formatRelativeTime,
+  toBengaliDigits,
+} from "@/lib/format";
 import type { DownloadedAudioRecord } from "@/lib/idb";
 
 /**
@@ -137,8 +142,11 @@ export function StorageList({
               <PodcastCover podcast={record.podcast} alt={record.podcast.title} className="h-14 w-14 shrink-0 rounded" />
               <div className="min-w-0 flex-1">
                 <p className="truncate text-sm font-medium">{record.podcast.title}</p>
-                <p className="truncate text-xs text-muted-foreground">
-                  {record.podcast.artist ?? "—"}
+                <p className="min-w-0 truncate text-xs text-muted-foreground">
+                  {formatPodcastCredits(
+                    record.podcast.artist,
+                    record.podcast.platforms,
+                  ) || "—"}
                 </p>
                 <p className="mt-1 text-xs text-muted-foreground tabular-nums">
                   {formatBytes(record.sizeBytes)} ·{" "}
@@ -211,8 +219,11 @@ export function StorageList({
                       <PodcastCover podcast={record.podcast} alt={record.podcast.title} className="h-10 w-10 shrink-0 rounded" />
                       <div className="min-w-0">
                         <p className="truncate font-medium">{record.podcast.title}</p>
-                        <p className="truncate text-xs text-muted-foreground">
-                          {record.podcast.artist ?? "—"}
+                        <p className="min-w-0 truncate text-xs text-muted-foreground">
+                          {formatPodcastCredits(
+                            record.podcast.artist,
+                            record.podcast.platforms,
+                          ) || "—"}
                         </p>
                       </div>
                     </div>

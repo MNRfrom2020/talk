@@ -6,6 +6,8 @@ import {
   ListMusic,
   LayoutGrid,
   MicVocal,
+  MonitorPlay,
+  History,
 } from "lucide-react";
 import {
   Sidebar,
@@ -121,11 +123,33 @@ export default function DashboardLayout() {
               <SidebarMenuItem>
                 <SidebarMenuButton
                   asChild
+                  isActive={pathname === "/antro/admin/dashboard/platforms"}
+                >
+                  <Link to="/antro/admin/dashboard/platforms">
+                    <MonitorPlay />
+                    প্ল্যাটফর্ম
+                  </Link>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+              <SidebarMenuItem>
+                <SidebarMenuButton
+                  asChild
                   isActive={pathname === "/antro/admin/dashboard/playlists"}
                 >
                   <Link to="/antro/admin/dashboard/playlists">
                     <ListMusic />
                     প্লেলিস্ট
+                  </Link>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+              <SidebarMenuItem>
+                <SidebarMenuButton
+                  asChild
+                  isActive={pathname === "/antro/admin/dashboard/audit-logs"}
+                >
+                  <Link to="/antro/admin/dashboard/audit-logs">
+                    <History />
+                    হিস্টরি
                   </Link>
                 </SidebarMenuButton>
               </SidebarMenuItem>

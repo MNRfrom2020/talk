@@ -11,6 +11,8 @@ import {
   CATEGORY_FUTURE,
   ORIGIN,
   PAST,
+  PLATFORM_A,
+  PLATFORM_FUTURE,
   PODCAST_A,
   createCatalogueState,
 } from "./helpers/fixtures"
@@ -47,8 +49,8 @@ const validCreateBody = {
   title: "New Episode",
   artist_uuids: [ARTIST_A],
   category_uuids: [CATEGORY_A],
+  platform_ids: [PLATFORM_A],
   cover_art: "https://cdn.example.test/new-cover.jpg",
-  cover_art_hint: "  hint  ",
   audio_url: "https://cdn.example.test/new-audio.mp3",
   audio_sources: ["https://cdn.example.test/new-audio.mp3"],
   cover_art_sources: ["https://cdn.example.test/new-cover.jpg"],
@@ -80,7 +82,8 @@ test("admin podcast create/delete run in transactions and write audit rows", asy
     artist_uuids: string[]
     categories: string[]
     category_uuids: string[]
-    coverArtHint: string
+    platforms: string[]
+    platform_ids: string[]
     duration: number
   }
   assert.equal(createdBody.id, NEW_PODCAST_ID)
@@ -89,7 +92,8 @@ test("admin podcast create/delete run in transactions and write audit rows", asy
   assert.deepEqual(createdBody.artist_uuids, [ARTIST_A])
   assert.deepEqual(createdBody.categories, ["Category A"])
   assert.deepEqual(createdBody.category_uuids, [CATEGORY_A])
-  assert.equal(createdBody.coverArtHint, "hint")
+  assert.deepEqual(createdBody.platforms, ["Platform A"])
+  assert.deepEqual(createdBody.platform_ids, [PLATFORM_A])
   assert.equal(createdBody.duration, 300)
 
   const stored = db.state.podcasts.find(
@@ -97,7 +101,6 @@ test("admin podcast create/delete run in transactions and write audit rows", asy
   )
   assert.ok(stored)
   assert.equal(stored.title, "New Episode")
-  assert.equal(stored.cover_art_hint, "hint")
   assert.deepEqual(
     db.state.podcastArtists.filter(
       (link) => link.podcast_id === NEW_PODCAST_ID
@@ -109,6 +112,12 @@ test("admin podcast create/delete run in transactions and write audit rows", asy
       (link) => link.podcast_id === NEW_PODCAST_ID
     ),
     [{ podcast_id: NEW_PODCAST_ID, category_uuid: CATEGORY_A }]
+  )
+  assert.deepEqual(
+    db.state.podcastPlatforms.filter(
+      (link) => link.podcast_id === NEW_PODCAST_ID
+    ),
+    [{ podcast_id: NEW_PODCAST_ID, platform_id: PLATFORM_A }]
   )
 
   assert.equal(db.state.auditLog.length, 1)
@@ -173,6 +182,12 @@ test("admin podcast create/delete run in transactions and write audit rows", asy
     ),
     false
   )
+  assert.equal(
+    db.state.podcastPlatforms.some(
+      (link) => link.podcast_id === NEW_PODCAST_ID
+    ),
+    false
+  )
   assert.equal(db.state.auditLog.length, 2)
   const deleteAudit = db.state.auditLog[1]
   assert.equal(deleteAudit.action, "delete")
@@ -203,6 +218,12 @@ test("admin rejects invalid URL schemes before opening a transaction", async () 
     { audio_url: "javascript:alert(1)" },
     { cover_art: "http://cdn.example.test/cover.jpg" },
     { audio_sources: ["javascript:alert(1)"] },
+    { cover_art_sources: ["http://cdn.example.test/cover.jpg"] },
+    {
+      audio_sources: [
+        "https://cdn.example.test/a.mp3https://cdn.example.test/b.mp3",
+      ],
+    },
   ]) {
     const response = await handleAdminRequest(
       makeRequest("POST", "/api/admin/podcasts", {
@@ -221,6 +242,121 @@ test("admin rejects invalid URL schemes before opening a transaction", async () 
   assert.deepEqual(db.state, before)
 })
 
+test("admin podcast create and update normalize mirror lists and filter primary URLs", async () => {
+  const db = new FakeDatabase({
+    session: ADMIN_SESSION,
+    state: createCatalogueState(),
+  })
+
+  const primaryAudio = "https://cdn.example.test/new-audio.mp3"
+  const primaryCover = "https://cdn.example.test/new-cover.jpg"
+  const created = await handleAdminRequest(
+    makeRequest("POST", "/api/admin/podcasts", {
+      body: {
+        ...validCreateBody,
+        audio_url: primaryAudio,
+        cover_art: primaryCover,
+        audio_sources: [
+          "  https://cdn.example.test/mirror-1.mp3  ",
+          "",
+          "https://cdn.example.test/mirror-1.mp3",
+          ` ${primaryAudio} `,
+          "https://cdn.example.test/mirror-2.mp3",
+        ],
+        cover_art_sources: [
+          "",
+          " https://cdn.example.test/mirror-1.jpg ",
+          "https://cdn.example.test/mirror-1.jpg",
+          primaryCover,
+        ],
+      },
+      requestId: REQUEST_ID,
+    }),
+    ORIGIN,
+    db,
+    { env: {} }
+  )
+  assert.equal(created.status, 201)
+  const createdBody = (await created.json()) as {
+    audioSources: string[]
+    coverArtSources: string[]
+  }
+  assert.deepEqual(createdBody.audioSources, [
+    "https://cdn.example.test/mirror-1.mp3",
+    "https://cdn.example.test/mirror-2.mp3",
+  ])
+  assert.deepEqual(createdBody.coverArtSources, [
+    "https://cdn.example.test/mirror-1.jpg",
+  ])
+
+  const stored = db.state.podcasts.find(
+    (podcast) => podcast.id === NEW_PODCAST_ID
+  )
+  assert.ok(stored)
+  assert.deepEqual(stored.audio_sources, [
+    "https://cdn.example.test/mirror-1.mp3",
+    "https://cdn.example.test/mirror-2.mp3",
+  ])
+  assert.deepEqual(stored.cover_art_sources, [
+    "https://cdn.example.test/mirror-1.jpg",
+  ])
+
+  const updated = await handleAdminRequest(
+    makeRequest("PATCH", `/api/admin/podcasts/${PODCAST_A}`, {
+      body: {
+        audio_sources: [
+          "  https://cdn.example.test/mirror-1.mp3  ",
+          "",
+          "https://cdn.example.test/mirror-1.mp3",
+          " https://cdn.example.test/audio.mp3 ",
+          "https://cdn.example.test/mirror-2.mp3",
+        ],
+        cover_art_sources: [
+          "https://cdn.example.test/mirror-1.jpg",
+          "https://cdn.example.test/mirror-1.jpg",
+          "https://cdn.example.test/cover.jpg",
+        ],
+      },
+      requestId: REQUEST_ID,
+    }),
+    ORIGIN,
+    db,
+    { env: {} }
+  )
+  assert.equal(updated.status, 200)
+  const updatedBody = (await updated.json()) as {
+    audioSources: string[]
+    coverArtSources: string[]
+  }
+  assert.deepEqual(updatedBody.audioSources, [
+    "https://cdn.example.test/mirror-1.mp3",
+    "https://cdn.example.test/mirror-2.mp3",
+  ])
+  assert.deepEqual(updatedBody.coverArtSources, [
+    "https://cdn.example.test/mirror-1.jpg",
+  ])
+  const podcast = db.state.podcasts.find((item) => item.id === PODCAST_A)
+  assert.deepEqual(podcast?.audio_sources, updatedBody.audioSources)
+  assert.deepEqual(podcast?.cover_art_sources, updatedBody.coverArtSources)
+
+  const primaryChanged = await handleAdminRequest(
+    makeRequest("PATCH", `/api/admin/podcasts/${PODCAST_A}`, {
+      body: { audio_url: "https://cdn.example.test/mirror-2.mp3" },
+      requestId: REQUEST_ID,
+    }),
+    ORIGIN,
+    db,
+    { env: {} }
+  )
+  assert.equal(primaryChanged.status, 200)
+  const primaryChangedBody = (await primaryChanged.json()) as {
+    audioSources: string[]
+  }
+  assert.deepEqual(primaryChangedBody.audioSources, [
+    "https://cdn.example.test/mirror-1.mp3",
+  ])
+})
+
 test("admin podcast update replaces relations atomically and writes before/after audit", async () => {
   const db = new FakeDatabase({
     session: ADMIN_SESSION,
@@ -233,6 +369,7 @@ test("admin podcast update replaces relations atomically and writes before/after
         title: "Updated A",
         artist_uuids: [ARTIST_FUTURE],
         category_uuids: [CATEGORY_FUTURE],
+        platform_ids: [PLATFORM_FUTURE],
       },
       requestId: REQUEST_ID,
     }),
@@ -246,10 +383,12 @@ test("admin podcast update replaces relations atomically and writes before/after
     title: string
     artist_uuids: string[]
     category_uuids: string[]
+    platform_ids: string[]
   }
   assert.equal(body.title, "Updated A")
   assert.deepEqual(body.artist_uuids, [ARTIST_FUTURE])
   assert.deepEqual(body.category_uuids, [CATEGORY_FUTURE])
+  assert.deepEqual(body.platform_ids, [PLATFORM_FUTURE])
 
   const podcast = db.state.podcasts.find((item) => item.id === PODCAST_A)
   assert.equal(podcast?.title, "Updated A")
@@ -264,6 +403,12 @@ test("admin podcast update replaces relations atomically and writes before/after
       .filter((link) => link.podcast_id === PODCAST_A)
       .map((link) => link.category_uuid),
     [CATEGORY_FUTURE]
+  )
+  assert.deepEqual(
+    db.state.podcastPlatforms
+      .filter((link) => link.podcast_id === PODCAST_A)
+      .map((link) => link.platform_id),
+    [PLATFORM_FUTURE]
   )
 
   assert.equal(db.state.auditLog.length, 1)
@@ -298,6 +443,46 @@ test("admin podcast update replaces relations atomically and writes before/after
       entry.sql.startsWith("INSERT INTO podcast_categories")
     )
   )
+  assert.ok(
+    txLog.some((entry) =>
+      entry.sql.startsWith("DELETE FROM podcast_platforms")
+    )
+  )
+  assert.ok(
+    txLog.some((entry) =>
+      entry.sql.startsWith("INSERT INTO podcast_platforms")
+    )
+  )
+})
+
+test("admin podcast update accepts platform-only relation changes", async () => {
+  const db = new FakeDatabase({
+    session: ADMIN_SESSION,
+    state: createCatalogueState(),
+  })
+
+  const response = await handleAdminRequest(
+    makeRequest("PATCH", `/api/admin/podcasts/${PODCAST_A}`, {
+      body: { platform_ids: [PLATFORM_FUTURE] },
+      requestId: REQUEST_ID,
+    }),
+    ORIGIN,
+    db,
+    { env: {} }
+  )
+  assert.equal(response.status, 200)
+  const body = (await response.json()) as {
+    platform_ids: string[]
+  }
+  assert.deepEqual(body.platform_ids, [PLATFORM_FUTURE])
+  assert.deepEqual(
+    db.state.podcastPlatforms
+      .filter((link) => link.podcast_id === PODCAST_A)
+      .map((link) => link.platform_id),
+    [PLATFORM_FUTURE]
+  )
+  assert.equal(db.state.auditLog.length, 1)
+  assert.equal(db.state.auditLog[0].action, "update")
 })
 
 test("admin podcast update rolls back parent and relation changes on error", async () => {
@@ -317,6 +502,7 @@ test("admin podcast update rolls back parent and relation changes on error", asy
         title: "Must Roll Back",
         artist_uuids: [ARTIST_FUTURE],
         category_uuids: [CATEGORY_A],
+        platform_ids: [PLATFORM_FUTURE],
       },
     }),
     ORIGIN,

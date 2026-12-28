@@ -108,10 +108,10 @@ export default function AppSidebar() {
             </SidebarMenuItem>
             <SidebarMenuItem>
               <SearchDialog>
-                <button className="flex w-full items-center gap-2 overflow-hidden rounded-md p-2 text-left text-sm font-medium transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground">
+                <SidebarMenuButton>
                   <Search />
-                  <span>Search</span>
-                </button>
+                  Search
+                </SidebarMenuButton>
               </SearchDialog>
             </SidebarMenuItem>
             <SidebarMenuItem>

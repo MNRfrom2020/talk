@@ -13,7 +13,7 @@ import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import MobileHeader from "@/components/layout/MobileHeader";
 import { Button } from "@/components/ui/button";
-import { } from "@/lib/utils";
+import { formatPodcastCredits } from "@/lib/format";
 import { usePodcast } from "@/context/PodcastContext";
 import CategorySection from "@/components/podcasts/CategorySection";
 import { Separator } from "@/components/ui/separator";
@@ -100,7 +100,7 @@ const PodcastPage = () => {
     );
   }
   
-  const artistText = Array.isArray(podcast.artist) ? podcast.artist.join(", ") : (podcast.artist || "Unknown Artist");
+  const creditsText = formatPodcastCredits(podcast.artist, podcast.platforms);
 
 
   if (isEmbedView) {
@@ -116,7 +116,9 @@ const PodcastPage = () => {
           </div>
           <div className="w-full max-w-sm text-center">
             <h3 className="text-2xl font-bold">{podcast.title}</h3>
-            <p className="text-base text-muted-foreground">{artistText}</p>
+            {creditsText ? (
+              <p className="text-base text-muted-foreground">{creditsText}</p>
+            ) : null}
           </div>
            <Button
               asChild
@@ -168,9 +170,11 @@ const PodcastPage = () => {
                     <h1 className="mt-2 font-headline text-4xl font-bold tracking-tight">
                       {podcast.title}
                     </h1>
-                    <h2 className="mt-4 text-xl font-medium text-muted-foreground">
-                       {artistText}
-                    </h2>
+                    {creditsText ? (
+                      <h2 className="mt-4 text-xl font-medium text-muted-foreground">
+                        {creditsText}
+                      </h2>
+                    ) : null}
                     <div className="mt-6 flex flex-wrap justify-center gap-2 md:justify-start">
                       {podcast.categories.map((category) => (
                         <div
