@@ -156,7 +156,6 @@ export default function PodcastLibrary({
           <HorizontalSectionSkeleton title="Playlists" kind="playlist" />
           <HorizontalSectionSkeleton title="Quran" kind="podcast" />
         </div>
-        <hr className="h-10 border-transparent md:hidden" />
       </main>
     );
   }
@@ -178,7 +177,6 @@ export default function PodcastLibrary({
             }}
           />
         </div>
-        <hr className="h-10 border-transparent md:hidden" />
       </main>
     );
   }
@@ -246,7 +244,6 @@ export default function PodcastLibrary({
         </div>
 
       </div>
-<hr className="h-10 border-transparent md:hidden" />
     </main>
   );
 }

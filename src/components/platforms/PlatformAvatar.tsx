@@ -6,6 +6,7 @@ interface PlatformAvatarProps {
   src?: string | null;
   className?: string;
   iconClassName?: string;
+  icon?: React.ComponentType<{ className: string }>;
 }
 
 /**
@@ -16,6 +17,7 @@ export default function PlatformAvatar({
   src,
   className,
   iconClassName,
+  icon,
 }: PlatformAvatarProps) {
   const imageSrc = typeof src === "string" ? src.trim() : "";
   // Track the URL that failed instead of a boolean so a new image can load
@@ -39,10 +41,7 @@ export default function PlatformAvatar({
           onError={() => setFailedSrc(imageSrc)}
         />
       ) : (
-        <Radio
-          className={cn("h-2/5 w-2/5 text-primary", iconClassName)}
-          aria-hidden="true"
-        />
+        <>{icon ?? <Radio className={cn("h-2/5 w-2/5 text-primary", iconClassName)} aria-hidden="true" />}</>
       )}
     </div>
   );

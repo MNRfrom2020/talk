@@ -6,6 +6,7 @@
  */
 
 import type {
+  ArtistPlatform,
   Platform,
   PlatformArtist,
   PlatformCategory,
@@ -225,16 +226,28 @@ function mapTaxonomyRow(row: any) {
 }
 
 /**
- * Platform sub-resources embed a `podcast_count` scoped to that platform, so
- * the rows keep it. General catalogue lists drop it (their mapper predates it).
+ * Taxonomy sub-resources embed a `podcast_count` scoped to that taxonomy, so
+ * the rows keep it. General catalogue lists drop it (their mapper predates
+ * it). Platforms and artists also carry a `playlist_count`, and detail rows
+ * embed their `podcasts`.
  */
 function mapTaxonomyWithCount(row: any) {
+  const playlistCount =
+    typeof row?.playlist_count === "number" &&
+    Number.isFinite(row.playlist_count)
+      ? row.playlist_count
+      : undefined;
+  const podcasts = Array.isArray(row?.podcasts)
+    ? row.podcasts.map(mapPodcastRow)
+    : undefined;
   return {
     ...mapTaxonomyRow(row),
     podcast_count:
       typeof row?.podcast_count === "number" && Number.isFinite(row.podcast_count)
         ? row.podcast_count
         : 0,
+    ...(playlistCount !== undefined ? { playlist_count: playlistCount } : {}),
+    ...(podcasts ? { podcasts } : {}),
   };
 }
 
@@ -484,7 +497,7 @@ export const apiClient = {
     const data = await publicApiGet<any>("/api/public/artists", {
       limit: 2000,
     });
-    return listItems(data, "artists").map(mapTaxonomyRow);
+    return listItems(data, "artists").map(mapTaxonomyWithCount);
   },
 
   async _artistsGet(params: Record<string, any>) {
@@ -591,6 +604,85 @@ export const apiClient = {
     const count = listCount(data, playlists.length);
     return { playlists, totalPages: Math.max(1, Math.ceil(count / limit)) };
   },
+
+  async getArtistPlatforms(artistName: string): Promise<ArtistPlatform[]> {
+    const id = artistName.trim()
+    const data = await publicApiGet<any>(
+      `/api/public/artists/${encodeURIComponent(id)}/platforms`
+    )
+    return listItems(data, "platforms").map(mapTaxonomyWithCount)
+  },
+
+  /** Categories holding at least one of this artist's audios. */
+  async getArtistCategories(
+    artistName: string,
+  ): Promise<PlatformCategory[]> {
+    const id = artistName.trim();
+    const data = await publicApiGet<any>(
+      `/api/public/artists/${encodeURIComponent(id)}/categories`,
+    );
+    return listItems(data, "categories").map(mapTaxonomyWithCount);
+  },
+
+  /** Audios of one artist, newest first, one page at a time. */
+  async getArtistPodcasts(
+    artistName: string,
+    options: { page?: number; limit?: number; offset?: number } = {},
+  ): Promise<{ podcasts: ReturnType<typeof mapPodcastRow>[]; totalPages: number }> {
+    const id = artistName.trim();
+    const limit = Math.max(1, Math.floor(Number(options.limit) || 18));
+    const page = Math.max(1, Math.floor(Number(options.page) || 1));
+    // An explicit offset wins so callers that append pages of differing sizes
+    // (the home row loads 12 then 10) can page off the list they actually hold.
+    const explicitOffset = options.offset;
+    const offset =
+      explicitOffset !== undefined &&
+      Number.isFinite(explicitOffset) &&
+      explicitOffset >= 0
+        ? Math.floor(explicitOffset)
+        : (page - 1) * limit;
+    const data = await publicApiGet<any>(
+      `/api/public/artists/${encodeURIComponent(id)}/podcasts`,
+      { limit, offset },
+    );
+    const podcasts = listItems(data, "podcasts").map(mapPodcastRow);
+    const count = listCount(data, podcasts.length);
+    return { podcasts, totalPages: Math.max(1, Math.ceil(count / limit)) };
+  },
+
+  /**
+   * Playlists related to an artist, one page at a time.
+   * `mode=exclusive` (default) keeps playlists built only from this artist's
+   * audios; `mode=any` keeps playlists containing at least one of them.
+   */
+  async getArtistPlaylists(
+    artistName: string,
+    options: {
+      mode?: "exclusive" | "any";
+      page?: number;
+      limit?: number;
+      include_items?: boolean;
+    } = {},
+  ): Promise<{ playlists: PlatformPlaylist[]; totalPages: number }> {
+    const id = artistName.trim();
+    const limit = Math.max(1, Math.floor(Number(options.limit) || 18));
+    const page = Math.max(1, Math.floor(Number(options.page) || 1));
+    const data = await publicApiGet<any>(
+      `/api/public/artists/${encodeURIComponent(id)}/playlists`,
+      {
+        mode: options.mode === "any" ? "any" : "exclusive",
+        limit,
+        offset: (page - 1) * limit,
+        ...(options.include_items === false ? { include_items: "false" } : {}),
+      },
+    );
+    const playlists: PlatformPlaylist[] = listItems(data, "playlists").map(
+      (row: any) => mapPlaylistRow(row, true),
+    );
+    const count = listCount(data, playlists.length);
+    return { playlists, totalPages: Math.max(1, Math.ceil(count / limit)) };
+  },
+
 async _platformsGet(params: Record<string, any>) {
     const id = String(params.uuid ?? params.id ?? "");
     const data = await publicApiGet<any>(

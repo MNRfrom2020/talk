@@ -229,6 +229,65 @@ function podcastRow(
   return { ...podcast, artists, categories, platforms }
 }
 
+/**
+ * Rows for the artist playlists sub-resource: public playlists whose public
+ * audios are (exclusive) all linked to the artist, or (any) at least one
+ * linked. Playlists with no public audio at all are dropped, matching the
+ * HAVING clause in listPublicArtistPlaylists.
+ */
+function artistPlaylistRows(
+  state: FakeState,
+  sql: string,
+  artistId: string,
+  nowMs: number
+): Row[] {
+  const exclusive = sql.includes("podcast_artists pa_other")
+  const linkedToArtist = (podcastId: string) =>
+    state.podcastArtists.some(
+      (link) => link.podcast_id === podcastId && link.artist_uuid === artistId
+    )
+  const rows: Row[] = []
+  for (const playlist of state.playlists) {
+    if (
+      preferPublicFilter(sql, "pl") &&
+      !isPast(playlist.created_at, nowMs)
+    ) {
+      continue
+    }
+    const publicPodcastIds = state.playlistItems
+      .filter((item) => item.playlist_id === playlist.id)
+      .map((item) => state.podcasts.find((p) => p.id === item.podcast_id))
+      .filter((podcast): podcast is PodcastRecord => {
+        if (!podcast) return false
+        return !preferPublicFilter(sql, "p") || isPast(podcast.created_at, nowMs)
+      })
+      .map((podcast) => podcast.id)
+    if (publicPodcastIds.length === 0) continue
+    const distinct = [...new Set(publicPodcastIds)]
+    const linked = distinct.filter((podcastId) => linkedToArtist(podcastId))
+    if (exclusive) {
+      if (linked.length !== distinct.length) continue
+    } else if (linked.length === 0) {
+      continue
+    }
+    rows.push({
+      id: playlist.id,
+      name: playlist.name,
+      description: playlist.description,
+      cover_art: playlist.cover_art,
+      created_at: playlist.created_at,
+      audio_count: distinct.length,
+    })
+  }
+  rows.sort((left, right) => {
+    const leftTime = Date.parse(String(left.created_at))
+    const rightTime = Date.parse(String(right.created_at))
+    if (leftTime !== rightTime) return rightTime - leftTime
+    return String(right.id).localeCompare(String(left.id))
+  })
+  return rows
+}
+
 function applyUpdates(
   record: Record<string, unknown>,
   assignments: string,
@@ -431,6 +490,51 @@ function executeQuery(
     return ok(rows)
   }
 
+  // playlist_count for /api/public/artists (list + detail): distinct
+  // playlists holding at least one audio linked to the artist. Mirrors the
+  // SQL in fetchArtistPlaylistCounts — artist and playlist date filters only,
+  // since that query joins no podcasts table.
+  if (
+    sql.includes("FROM podcast_artists pa") &&
+    sql.includes("count(DISTINCT api.playlist_id)")
+  ) {
+    const requested = new Set(
+      (Array.isArray(values[0]) ? values[0] : [values[0]]).map(String),
+    )
+    const rows: Row[] = []
+    for (const artist of state.artists) {
+      if (!requested.has(artist.uuid)) continue
+      if (preferPublicFilter(sql, "a") && !isPast(artist.created_at, nowMs)) {
+        continue
+      }
+      const playlistIds = new Set<string>()
+      for (const link of state.podcastArtists) {
+        if (link.artist_uuid !== artist.uuid) continue
+        for (const item of state.playlistItems) {
+          if (item.podcast_id !== link.podcast_id) continue
+          const playlist = state.playlists.find(
+            (candidate) => candidate.id === item.playlist_id,
+          )
+          if (!playlist) continue
+          if (
+            preferPublicFilter(sql, "pl") &&
+            !isPast(playlist.created_at, nowMs)
+          ) {
+            continue
+          }
+          playlistIds.add(playlist.id)
+        }
+      }
+      if (playlistIds.size > 0) {
+        rows.push({
+          artist_id: artist.uuid,
+          playlist_count: playlistIds.size,
+        })
+      }
+    }
+    return ok(rows)
+  }
+
   if (sql.includes("FROM podcasts p")) {
     const detail = sql.includes("p.id = $1::uuid") && sql.includes("LIMIT 1")
     const candidates = state.podcasts.filter((podcast) => {
@@ -463,6 +567,34 @@ function executeQuery(
         sort_order: item.sort_order,
       }))
     return ok(rows)
+  }
+
+  // Artist playlists sub-resource: paginated list. Modeled on the SQL in
+  // listPublicArtistPlaylists — exclusive mode keeps playlists whose every
+  // public audio is linked to the artist, any mode keeps playlists holding at
+  // least one of them.
+  if (
+    sql.includes(
+      "FROM playlists pl JOIN admin_playlist_items api ON api.playlist_id = pl.id"
+    ) &&
+    sql.includes("podcast_artists") &&
+    sql.includes("LIMIT $2 OFFSET $3")
+  ) {
+    const rows = artistPlaylistRows(state, sql, String(values[0]), nowMs)
+    const limit = Number(values[1])
+    const offset = Number(values[2])
+    return ok(rows.slice(offset, offset + limit))
+  }
+
+  // Count variant of the artist playlists query: SELECT count(*) FROM
+  // (<base query>) AS artist_playlists.
+  if (
+    sql.startsWith("SELECT count(*)::int AS count FROM (") &&
+    sql.includes("podcast_artists") &&
+    sql.includes("FROM playlists pl JOIN admin_playlist_items api")
+  ) {
+    const rows = artistPlaylistRows(state, sql, String(values[0]), nowMs)
+    return ok([{ count: rows.length }], 1)
   }
 
   if (
@@ -555,6 +687,37 @@ function executeQuery(
     return ok(detail ? rows.slice(0, 1) : rows)
   }
 
+  // Artist podcasts sub-resource: the paginated list variant of the embedded
+  // artists query below. Matched first so LIMIT/OFFSET applies — the branch
+  // underneath would otherwise return every matching row unpaginated.
+  if (
+    sql.includes(
+      "FROM podcast_artists pa JOIN podcasts p ON p.id = pa.podcast_id JOIN artists a ON a.uuid = pa.artist_uuid"
+    ) &&
+    sql.includes("LIMIT $2 OFFSET $3")
+  ) {
+    const artist = state.artists.find(
+      (candidate) => candidate.uuid === String(values[0])
+    )
+    if (
+      preferPublicFilter(sql, "a") &&
+      (!artist || !isPast(artist.created_at, nowMs))
+    ) {
+      return ok([])
+    }
+    const rows = state.podcastArtists
+      .filter((link) => link.artist_uuid === String(values[0]))
+      .map((link) => state.podcasts.find((p) => p.id === link.podcast_id))
+      .filter((podcast): podcast is PodcastRecord => {
+        if (!podcast) return false
+        return !preferPublicFilter(sql, "p") || isPast(podcast.created_at, nowMs)
+      })
+      .map((podcast) => podcastRow(state, podcast, sql, nowMs))
+    const limit = Number(values[1])
+    const offset = Number(values[2])
+    return ok(rows.slice(offset, offset + limit))
+  }
+
   if (
     sql.includes(
       "FROM podcast_artists pa JOIN podcasts p ON p.id = pa.podcast_id JOIN artists a ON a.uuid = pa.artist_uuid"
@@ -634,6 +797,37 @@ function executeQuery(
         continue
       }
       if (preferPublicFilter(sql, "pf") && !isPast(platform.created_at, nowMs)) {
+        continue
+      }
+      rows.push({
+        relation_uuid: link.platform_id,
+        platform_id: link.platform_id,
+        ...podcastRow(state, podcast, sql, nowMs),
+      })
+    }
+    return ok(rows)
+  }
+
+  // Artist platforms sub-resource embed: audios of the artist's platforms,
+  // keyed by platform. This query joins no platforms table (unlike the
+  // platform list embed above), so match it explicitly.
+  if (
+    sql.includes(
+      "FROM podcast_platforms pp JOIN podcasts p ON p.id = pp.podcast_id"
+    ) &&
+    sql.includes("pp.platform_id = ANY($1::uuid[])") &&
+    !sql.includes(
+      "FROM podcast_platforms pp JOIN podcasts p ON p.id = pp.podcast_id JOIN platforms pf"
+    )
+  ) {
+    const rawIds = values[0]
+    const ids = new Set((Array.isArray(rawIds) ? rawIds : [rawIds]).map(String))
+    const rows: Row[] = []
+    for (const link of state.podcastPlatforms) {
+      if (!ids.has(link.platform_id)) continue
+      const podcast = state.podcasts.find((item) => item.id === link.podcast_id)
+      if (!podcast) continue
+      if (preferPublicFilter(sql, "p") && !isPast(podcast.created_at, nowMs)) {
         continue
       }
       rows.push({

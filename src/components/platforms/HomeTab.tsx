@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { LayoutGrid, Mic } from "lucide-react";
+import { LayoutGrid, Mic, Radio } from "lucide-react";
 import { apiClient } from "@/lib/api-client";
 import type {
+  ArtistPlatform,
   PlatformArtist,
   PlatformCategory,
   PlatformPlaylist,
   Podcast,
 } from "@/lib/types";
+
+export type EntityKind = "platform" | "artist";
 import PodcastCard from "@/components/podcasts/PodcastCard";
 import CatalogueCard from "@/components/catalogue/CatalogueCard";
 import PodcastRow, {
@@ -30,7 +33,8 @@ const RECENT_FIRST_PAGE = 12;
 const RECENT_PAGE = 10;
 
 interface HomeTabProps {
-  platformName: string;
+  kind: EntityKind;
+  name: string;
 }
 
 function SectionError({
@@ -68,7 +72,8 @@ function PlaylistRowSkeleton({ compact = false }: { compact?: boolean }) {
   );
 }
 
-function HomeTab({ platformName }: HomeTabProps) {
+function HomeTab({ kind, name }: HomeTabProps) {
+  const entityLabel = kind === "artist" ? "artist" : "platform";
   const [recentPodcasts, setRecentPodcasts] = useState<Podcast[]>([]);
   const [recentLoading, setRecentLoading] = useState(true);
   const [recentError, setRecentError] = useState(false);
@@ -82,9 +87,11 @@ function HomeTab({ platformName }: HomeTabProps) {
   const [categoriesLoading, setCategoriesLoading] = useState(true);
   const [categoriesError, setCategoriesError] = useState(false);
 
-  const [artists, setArtists] = useState<PlatformArtist[]>([]);
-  const [artistsLoading, setArtistsLoading] = useState(true);
-  const [artistsError, setArtistsError] = useState(false);
+  const [related, setRelated] = useState<(PlatformArtist | ArtistPlatform)[]>(
+    [],
+  );
+  const [relatedLoading, setRelatedLoading] = useState(true);
+  const [relatedError, setRelatedError] = useState(false);
 
   const [playlists, setPlaylists] = useState<PlatformPlaylist[]>([]);
   /** The next playlist page to request; 1 is loaded on mount. */
@@ -101,10 +108,16 @@ function HomeTab({ platformName }: HomeTabProps) {
     setRecentError(false);
     setRecentMoreError(false);
     try {
-      const result = await apiClient.getPlatformPodcasts(platformName, {
-        page: 1,
-        limit: RECENT_FIRST_PAGE,
-      });
+      const result =
+        kind === "artist"
+          ? await apiClient.getArtistPodcasts(name, {
+              page: 1,
+              limit: RECENT_FIRST_PAGE,
+            })
+          : await apiClient.getPlatformPodcasts(name, {
+              page: 1,
+              limit: RECENT_FIRST_PAGE,
+            });
       setRecentPodcasts(result.podcasts);
       setRecentHasMore(result.podcasts.length >= RECENT_FIRST_PAGE);
     } catch {
@@ -113,7 +126,7 @@ function HomeTab({ platformName }: HomeTabProps) {
     } finally {
       setRecentLoading(false);
     }
-  }, [platformName]);
+  }, [kind, name]);
 
   /**
    * Appends the next batch to the row. Mirrors the home page's CategorySection:
@@ -130,10 +143,16 @@ function HomeTab({ platformName }: HomeTabProps) {
     setRecentLoadingMore(true);
     setRecentMoreError(false);
     try {
-      const result = await apiClient.getPlatformPodcasts(platformName, {
-        offset: recentPodcasts.length,
-        limit: RECENT_PAGE,
-      });
+      const result =
+        kind === "artist"
+          ? await apiClient.getArtistPodcasts(name, {
+              offset: recentPodcasts.length,
+              limit: RECENT_PAGE,
+            })
+          : await apiClient.getPlatformPodcasts(name, {
+              offset: recentPodcasts.length,
+              limit: RECENT_PAGE,
+            });
       setRecentPodcasts((prev) => {
         // New audios can shift the ordering between requests, so a window may
         // hand back something already on screen.
@@ -149,33 +168,41 @@ function HomeTab({ platformName }: HomeTabProps) {
     } finally {
       setRecentLoadingMore(false);
     }
-  }, [platformName, recentLoading, recentLoadingMore, recentHasMore, recentMoreError, recentPodcasts]);
+  }, [kind, name, recentLoading, recentLoadingMore, recentHasMore, recentMoreError, recentPodcasts]);
 
   const loadCategories = useCallback(async () => {
     setCategoriesLoading(true);
     setCategoriesError(false);
     try {
-      setCategories(await apiClient.getPlatformCategories(platformName));
+      setCategories(
+        await (kind === "artist"
+          ? apiClient.getArtistCategories(name)
+          : apiClient.getPlatformCategories(name)),
+      );
     } catch {
       setCategories([]);
       setCategoriesError(true);
     } finally {
       setCategoriesLoading(false);
     }
-  }, [platformName]);
+  }, [kind, name]);
 
-  const loadArtists = useCallback(async () => {
-    setArtistsLoading(true);
-    setArtistsError(false);
+  const loadRelated = useCallback(async () => {
+    setRelatedLoading(true);
+    setRelatedError(false);
     try {
-      setArtists(await apiClient.getPlatformArtists(platformName));
+      setRelated(
+        kind === "artist"
+          ? await apiClient.getArtistPlatforms(name)
+          : await apiClient.getPlatformArtists(name),
+      );
     } catch {
-      setArtists([]);
-      setArtistsError(true);
+      setRelated([]);
+      setRelatedError(true);
     } finally {
-      setArtistsLoading(false);
+      setRelatedLoading(false);
     }
-  }, [platformName]);
+  }, [kind, name]);
 
   /**
    * `append` adds the next page to the row; otherwise it replaces it. Both
@@ -192,12 +219,20 @@ function HomeTab({ platformName }: HomeTabProps) {
         setPlaylistsError(false);
       }
       try {
-        const result = await apiClient.getPlatformPlaylists(platformName, {
-          mode: "any",
-          page,
-          limit: PLAYLISTS_PER_PAGE,
-          include_items: true,
-        });
+        const result =
+          kind === "artist"
+            ? await apiClient.getArtistPlaylists(name, {
+                mode: "any",
+                page,
+                limit: PLAYLISTS_PER_PAGE,
+                include_items: true,
+              })
+            : await apiClient.getPlatformPlaylists(name, {
+                mode: "any",
+                page,
+                limit: PLAYLISTS_PER_PAGE,
+                include_items: true,
+              });
         setPlaylists((current) =>
           append ? [...current, ...result.playlists] : result.playlists,
         );
@@ -217,7 +252,7 @@ function HomeTab({ platformName }: HomeTabProps) {
         }
       }
     },
-    [platformName],
+    [kind, name],
   );
 
   // Loaders live at component scope, so the retry buttons can call them
@@ -225,8 +260,8 @@ function HomeTab({ platformName }: HomeTabProps) {
   useEffect(() => {
     void loadRecent();
     void loadCategories();
-    void loadArtists();
-  }, [loadRecent, loadCategories, loadArtists]);
+    void loadRelated();
+  }, [loadRecent, loadCategories, loadRelated]);
 
   useEffect(() => {
     void loadPlaylists(1, false);
@@ -316,7 +351,7 @@ function HomeTab({ platformName }: HomeTabProps) {
             <h2 className={ROW_HEADER_TITLE}>Recently Added</h2>
             <div className="flex h-32 items-center justify-center rounded-md border border-dashed">
               <p className="text-muted-foreground">
-                No audios found for this platform.
+                No audios found for this {entityLabel}.
               </p>
             </div>
           </section>
@@ -334,7 +369,7 @@ function HomeTab({ platformName }: HomeTabProps) {
           <section className="space-y-4">
             <h2 className={ROW_HEADER_TITLE}>Categories</h2>
             <SectionError
-              message="Could not load categories for this platform."
+              message={`Could not load categories for this ${entityLabel}.`}
               onRetry={() => void loadCategories()}
             />
           </section>
@@ -356,42 +391,52 @@ function HomeTab({ platformName }: HomeTabProps) {
           <section className="space-y-4">
             <h2 className={ROW_HEADER_TITLE}>Categories</h2>
             <p className="text-muted-foreground">
-              No categories found for this platform.
+              No categories found for this {entityLabel}.
             </p>
           </section>
         )}
       </div>
 
       <div>
-        {artistsLoading ? (
-          <HorizontalSectionSkeleton title="Artists" kind="podcast" count={6} />
-        ) : artistsError ? (
+        {relatedLoading ? (
+          <HorizontalSectionSkeleton
+            title={kind === "artist" ? "Platforms" : "Artists"}
+            kind="podcast"
+            count={6}
+          />
+        ) : relatedError ? (
           <section className="space-y-4">
-            <h2 className={ROW_HEADER_TITLE}>Artists</h2>
+            <h2 className={ROW_HEADER_TITLE}>
+              {kind === "artist" ? "Platforms" : "Artists"}
+            </h2>
             <SectionError
-              message="Could not load artists for this platform."
-              onRetry={() => void loadArtists()}
+              message={`Could not load ${entityLabel}s for this ${entityLabel}.`}
+              onRetry={() => void loadRelated()}
             />
           </section>
-        ) : artists.length > 0 ? (
-          <PodcastRow title="Artists">
-            {artists.map((artist) => (
-              <div key={artist.uuid} className={ROW_ITEM}>
+        ) : related.length > 0 ? (
+          <PodcastRow title={kind === "artist" ? "Platforms" : "Artists"}>
+            {related.map((relatedItem) => (
+              <div key={relatedItem.uuid} className={ROW_ITEM}>
                 <CatalogueCard
-                  to={`/artists/${encodeURIComponent(artist.name)}`}
-                  name={artist.name}
-                  imageUrl={artist.image_url}
-                  icon={Mic}
-                  podcastCount={artist.podcast_count}
+                  to={`/${
+                    kind === "artist" ? "platforms" : "artists"
+                  }/${encodeURIComponent(relatedItem.name)}`}
+                  name={relatedItem.name}
+                  imageUrl={relatedItem.image_url}
+                  icon={kind === "artist" ? Radio : Mic}
+                  podcastCount={relatedItem.podcast_count}
                 />
               </div>
             ))}
           </PodcastRow>
         ) : (
           <section className="space-y-4">
-            <h2 className={ROW_HEADER_TITLE}>Artists</h2>
+            <h2 className={ROW_HEADER_TITLE}>
+              {kind === "artist" ? "Platforms" : "Artists"}
+            </h2>
             <p className="text-muted-foreground">
-              No artists found for this platform.
+              No {entityLabel}s found for this {entityLabel}.
             </p>
           </section>
         )}
@@ -407,7 +452,7 @@ function HomeTab({ platformName }: HomeTabProps) {
           <section className="space-y-4">
             <h2 className={ROW_HEADER_TITLE}>Playlists</h2>
             <SectionError
-              message="Could not load playlists for this platform."
+              message={`Could not load playlists for this ${entityLabel}.`}
               onRetry={() => void loadPlaylists(1, false)}
             />
           </section>
@@ -415,7 +460,7 @@ function HomeTab({ platformName }: HomeTabProps) {
           <section className="space-y-4">
             <h2 className={ROW_HEADER_TITLE}>Playlists</h2>
             <p className="text-muted-foreground">
-              No playlists found for this platform.
+              No playlists found for this {entityLabel}.
             </p>
           </section>
         ) : (

@@ -1,279 +1,151 @@
 import { AnimatePresence } from "framer-motion";
-import AppSidebar from "@/components/layout/AppSidebar";
 import BottomNavBar from "@/components/layout/BottomNavBar";
 import Player from "@/components/layout/Player";
-import PodcastCard from "@/components/podcasts/PodcastCard";
+import AppSidebar from "@/components/layout/AppSidebar";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import MobileHeader from "@/components/layout/MobileHeader";
-import { cn } from "@/lib/utils";
-import { useParams } from "react-router-dom";
-import * as React from "react";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { Input } from "@/components/ui/input";
-import { usePlayer } from "@/context/PlayerContext";
-import { Button } from "@/components/ui/button";
-import { Play, Loader2 } from "lucide-react";
-import { usePodcast } from "@/context/PodcastContext";
-import { useUser } from "@/context/UserContext";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { usePlaylist } from "@/context/PlaylistContext";
-import PlaylistCard from "@/components/playlists/PlaylistCard";
 import ResumePlayButton from "@/components/player/ResumePlayButton";
-import { useInfiniteScroll } from "@/hooks/use-infinite-scroll";
-import CatalogueErrorState from "@/components/CatalogueErrorState";
-import PodcastGridSkeleton from "@/components/skeletons/PodcastGridSkeleton";
+import PlatformHeader from "@/components/platforms/PlatformHeader";
+import HomeTab from "@/components/platforms/HomeTab";
+import AudioTab from "@/components/platforms/AudioTab";
+import PlaylistTab from "@/components/platforms/PlaylistTab";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useParams, useSearchParams } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { usePlayer } from "@/context/PlayerContext";
+import { apiClient } from "@/lib/api-client";
+import type { EntityHeader } from "@/lib/types";
+import { Mic } from "lucide-react";
 
-const PODCASTS_PER_PAGE = 20;
+type ArtistFetchError = "not_found" | "failed" | null;
 
-const ArtistPage = () => {
+type ArtistTab = "home" | "audio" | "playlist";
+
+function parseTab(raw: string | null): ArtistTab {
+  return raw === "audio" || raw === "playlist" ? raw : "home";
+}
+
+const ArtistDetailsPage = () => {
+  const { isExpanded, play } = usePlayer();
   const { artistName: encodedArtistName } = useParams();
   const artistName = decodeURIComponent(encodedArtistName || "");
-  const { isExpanded, play } = usePlayer();
-  const { fetchPodcasts } = usePodcast();
-  const { loading: userLoading } = useUser();
-  const { playlists: allPlaylists, getPodcastsForPlaylist } = usePlaylist();
 
-  const [sortOrder, setSortOrder] = React.useState("newest");
-  const [searchTerm, setSearchTerm] = React.useState("");
-  const [podcasts, setPodcasts] = React.useState<any[]>([]);
-  const [offset, setOffset] = React.useState(0);
-  const [isLoading, setIsLoading] = React.useState(false);
-  const [error, setError] = React.useState(false);
-  const [hasMore, setHasMore] = React.useState(true);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tab = parseTab(searchParams.get("tab"));
 
-  // Reset offset and fetch when artist or user changes
-  React.useEffect(() => {
-    if (userLoading) return;
-    setOffset(0);
-    setHasMore(true);
-    fetchArtistPodcasts(0);
-  }, [artistName, userLoading]);
+  const [artist, setArtist] = useState<EntityHeader | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState<ArtistFetchError>(null);
 
-  const fetchArtistPodcasts = async (offsetToFetch: number) => {
+  const fetchArtist = async () => {
     setIsLoading(true);
-    setError(false);
+    setError(null);
     try {
-      const data = await fetchPodcasts({
-        action: "list",
-        artist: artistName,
-        limit: PODCASTS_PER_PAGE,
-        offset: offsetToFetch,
-      });
-      
-      if (data.length < PODCASTS_PER_PAGE) {
-        setHasMore(false);
+      const data = await apiClient.get("artists.php", { action: "list" });
+      const artists = Array.isArray(data) ? (data as EntityHeader[]) : [];
+      const normalizedParam = artistName.trim().toLowerCase();
+      const matchedArtist = normalizedParam
+        ? artists.find(
+            (item) => item.name.trim().toLowerCase() === normalizedParam,
+          ) ??
+          artists.find(
+            (item) => item.uuid.trim().toLowerCase() === normalizedParam,
+          ) ??
+          null
+        : null;
+
+      setArtist(matchedArtist);
+      if (!matchedArtist) {
+        setError("not_found");
       }
-      
-      setPodcasts(prev => offsetToFetch === 0 ? data : [...prev, ...data]);
     } catch (err) {
-      console.error("Error fetching podcasts:", err);
-      setError(true);
+      console.error("Error fetching artist:", err);
+      setError("failed");
     } finally {
       setIsLoading(false);
     }
   };
 
-  const handleLoadMore = () => {
-    if (!isLoading && hasMore) {
-      const newOffset = offset + PODCASTS_PER_PAGE;
-      setOffset(newOffset);
-      fetchArtistPodcasts(newOffset);
+  useEffect(() => {
+    void fetchArtist();
+  }, [artistName]);
+
+  const selectTab = (next: string) => {
+    const params = new URLSearchParams(searchParams);
+    if (next === "home") {
+      params.delete("tab");
+    } else {
+      params.set("tab", next);
     }
+    setSearchParams(params);
   };
 
-  // The button doubles as the scroll trigger: reaching it loads the next page,
-  // the same as the catalogue rows on the home page. It stays clickable so the
-  // next page can still be asked for deliberately.
-  const loadMoreRef = React.useRef<HTMLDivElement>(null);
-  useInfiniteScroll(loadMoreRef, handleLoadMore, hasMore && !isLoading);
-
-  const podcastsByArtist = React.useMemo(() => {
-    let result = [...podcasts];
-
-    // Filter by search term
-    if (searchTerm) {
-      result = result.filter((p) =>
-        p.title?.toLowerCase().includes(searchTerm.toLowerCase())
-      );
-    }
-
-    // Sort logic
-    switch (sortOrder) {
-      case "a-z":
-        result.sort((a, b) => a.title.localeCompare(b.title));
-        break;
-      case "z-a":
-        result.sort((a, b) => b.title.localeCompare(a.title));
-        break;
-      case "oldest":
-        result.sort(
-          (a, b) =>
-            new Date(a.created_at).getTime() -
-            new Date(b.created_at).getTime()
-        );
-        break;
-      case "newest":
-      default:
-        result.sort(
-          (a, b) =>
-            new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
-        );
-        break;
-    }
-    return result;
-  }, [podcasts, sortOrder, searchTerm]);
-
-  const playlistsByArtist = React.useMemo(() => {
-    return allPlaylists.filter((playlist) => {
-      const playlistPodcasts = getPodcastsForPlaylist(
-        playlist.id,
-        podcasts // Use fetched podcasts instead of allPodcasts for efficiency
-      );
-      return playlistPodcasts.some((p) => p.artist.includes(artistName));
-    });
-  }, [artistName, allPlaylists, getPodcastsForPlaylist, podcasts]);
-
-  const handlePlayAll = () => {
-    if (podcastsByArtist.length > 0) {
-      play(podcastsByArtist[0].id, podcastsByArtist, { expand: true });
-    }
-  };
+  const podcasts = (artist?.podcasts ?? []) as { id: string }[];
 
   return (
     <SidebarProvider>
-      <div className="flex h-screen flex-col bg-background">
+      <div className="flex h-screen min-w-0 flex-col bg-background">
         <MobileHeader />
         <div className="flex flex-1 overflow-hidden">
           <AppSidebar />
           <SidebarInset className="flex flex-1 flex-col">
-            <ScrollArea className="h-full">
-              <main className={cn("p-4 sm:p-6 lg:p-8", "pb-24 md:pb-8")}>
+            <div className="page-scroll h-full min-h-0 min-w-0 overflow-x-hidden overflow-y-auto">
+              <main className="p-4 sm:p-6 lg:p-8 pb-20 md:pb-8">
+                {/* Clears the fixed MobileHeader, which is hidden from md up. */}
                 <hr className="h-20 border-transparent md:hidden" />
-                <div className="mb-6 flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
-                  <div className="flex items-center gap-4">
-                    <h1 className="font-headline text-3xl font-bold tracking-tight">
-                      {artistName}
-                    </h1>
-                    {podcastsByArtist.length > 0 && (
-                      <Button
-                        onClick={handlePlayAll}
-                        size="sm"
-                        className="rounded-full"
-                      >
-                        <Play className="mr-2 h-4 w-4 fill-current" />
-                        Play all
-                      </Button>
-                    )}
-                  </div>
-                </div>
-
-                <Tabs defaultValue="audios" className="w-full">
-                  <div className="mb-6 flex flex-col items-start justify-between gap-4 md:flex-row md:items-center">
-                    <TabsList>
-                      <TabsTrigger value="audios">Audio</TabsTrigger>
-                      <TabsTrigger value="playlists">Playlist</TabsTrigger>
-                    </TabsList>
-                    <div className="flex w-full gap-2 md:w-auto">
-                      <Input
-                        placeholder="Filter in this artist..."
-                        value={searchTerm}
-                        onChange={(e) => setSearchTerm(e.target.value)}
-                        className="w-full md:w-48"
-                      />
-                      <Select
-                        value={sortOrder}
-                        onValueChange={setSortOrder}
-                      >
-                        <SelectTrigger className="w-full md:w-32">
-                          <SelectValue placeholder="Sort by" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="newest">Newest</SelectItem>
-                          <SelectItem value="oldest">Oldest</SelectItem>
-                          <SelectItem value="a-z">A-Z</SelectItem>
-                          <SelectItem value="z-a">Z-A</SelectItem>
-                        </SelectContent>
-                      </Select>
+                {isLoading ? (
+                  <div className="mb-8 flex flex-col gap-5 sm:flex-row sm:items-center">
+                    <div className="w-full max-w-xl space-y-3">
+                      <div className="h-8 w-2/3" />
+                      <div className="h-4 w-full" />
+                      <div className="h-4 w-4/5" />
+                      <div className="h-3 w-24" />
                     </div>
                   </div>
-
-                  <TabsContent value="audios">
-                    {isLoading && podcasts.length === 0 ? (
-                      <PodcastGridSkeleton count={12} />
-                    ) : error && podcasts.length === 0 ? (
-                      <CatalogueErrorState
-                        onRetry={() => void fetchArtistPodcasts(0)}
-                      />
-                    ) : (
-                      <>
-                    <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
-                      {podcastsByArtist.map((podcast) => (
-                        <PodcastCard
-                          key={podcast.id}
-                          podcast={podcast}
-                          playlist={podcastsByArtist}
-                        />
-                      ))}
-                    </div>
-                    
-                    {hasMore && (
-                      <div ref={loadMoreRef} className="mt-8 flex justify-center">
-                        <Button
-                          onClick={handleLoadMore}
-                          disabled={isLoading}
-                          variant="outline"
-                        >
-                          {isLoading ? (
-                            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                          ) : null}
-                          Load More
-                        </Button>
-                      </div>
-                    )}
-                    
-                    {!hasMore && podcastsByArtist.length > 0 && (
-                      <p className="mt-8 text-center text-sm text-muted-foreground">
-                        No more podcasts to load
-                      </p>
-                    )}
-                    
-                    {podcastsByArtist.length === 0 && !isLoading && !error && (
-                      <div className="flex h-48 items-center justify-center rounded-md border border-dashed">
-                        <p className="text-muted-foreground">
-                          No podcasts found for this artist.
-                        </p>
-                      </div>
-                    )}
-                      </>
-                    )}
-                  </TabsContent>
-                  
-                  <TabsContent value="playlists">
-                    {playlistsByArtist.length > 0 ? (
-                      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
-                        {playlistsByArtist.map((playlist) => (
-                          <PlaylistCard key={playlist.id} playlist={playlist} />
-                        ))}
-                      </div>
-                    ) : (
-                      <div className="flex h-48 items-center justify-center rounded-md border border-dashed">
-                        <p className="text-muted-foreground">
-                          No playlists found for this artist.
-                        </p>
-                      </div>
-                    )}
-                  </TabsContent>
-                </Tabs>
-                <hr className="h-20 border-transparent md:hidden" />
+                ) : error ? (
+                  <div>
+                    <h2 className="text-xl font-semibold tracking-tight">
+                      {error === "not_found"
+                        ? "Artist not found"
+                        : "Could not load the artist"}
+                    </h2>
+                    {error === "not_found"
+                      ? "This artist may have been removed or is not available yet."
+                      : undefined}
+                  </div>
+                ) : artist ? (
+                  <>
+                    <PlatformHeader
+                      entity={artist}
+                      fallbackIcon={Mic}
+                      onPlayAll={() => {
+                        if (podcasts.length > 0) {
+                          play(podcasts[0].id, artist.podcasts as unknown[], {
+                            expand: true,
+                          });
+                        }
+                      }}
+                    />
+                    <Tabs value={tab} onValueChange={selectTab} className="w-full">
+                      <TabsList>
+                        <TabsTrigger value="home">Home</TabsTrigger>
+                        <TabsTrigger value="audio">Audio</TabsTrigger>
+                        <TabsTrigger value="playlist">Playlist</TabsTrigger>
+                      </TabsList>
+                      <TabsContent className="mt-10" value="home">
+                        <HomeTab kind="artist" name={artistName} />
+                      </TabsContent>
+                      <TabsContent className="mt-8" value="audio">
+                        <AudioTab kind="artist" name={artistName} />
+                      </TabsContent>
+                      <TabsContent className="mt-8" value="playlist">
+                        <PlaylistTab kind="artist" name={artistName} />
+                      </TabsContent>
+                    </Tabs>
+                  </>
+                ) : null}
               </main>
-            </ScrollArea>
+            </div>
           </SidebarInset>
         </div>
         <AnimatePresence>
@@ -286,4 +158,4 @@ const ArtistPage = () => {
   );
 };
 
-export default ArtistPage;
+export default ArtistDetailsPage;

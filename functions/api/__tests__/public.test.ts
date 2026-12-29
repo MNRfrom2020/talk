@@ -233,6 +233,129 @@ test("public platform routes filter future platforms and embed linked podcasts",
   assert.equal(futurePlatform.response.status, 404)
 })
 
+test("public artist sub-resources scope lists to the artist and count playlists", async () => {
+  const db = new FakeDatabase({ state: createCatalogueState() })
+
+  const artists = await getJson<
+    Array<
+      PublicTaxonomyBody & { podcast_count: number; playlist_count: number }
+    >
+  >(db, "/api/public/artists")
+  assert.equal(artists.response.status, 200)
+  assert.equal(artists.body[0].playlist_count, 1)
+
+  // The sub-resource id accepts the artist name, not only the uuid.
+  const artistPodcasts = await getJson<PublicPodcastBody[]>(
+    db,
+    `/api/public/artists/${encodeURIComponent("Artist A")}/podcasts`
+  )
+  assert.equal(artistPodcasts.response.status, 200)
+  assert.deepEqual(
+    artistPodcasts.body.map((podcast) => podcast.id),
+    [PODCAST_A, PODCAST_B]
+  )
+  assertAllContain(artistPodcasts.sql, "a.created_at <= now()")
+  assert.ok(
+    artistPodcasts.sql.some((statement) =>
+      statement.includes("p.created_at <= now()")
+    )
+  )
+
+  const pagedPodcasts = await getJson<{
+    podcasts: PublicPodcastBody[]
+    count: number
+  }>(
+    db,
+    `/api/public/artists/${encodeURIComponent("Artist A")}/podcasts?limit=1&offset=0`
+  )
+  assert.equal(pagedPodcasts.response.status, 200)
+  assert.deepEqual(
+    pagedPodcasts.body.podcasts.map((podcast) => podcast.id),
+    [PODCAST_A]
+  )
+
+  const artistCategories = await getJson<
+    Array<PublicTaxonomyBody & { podcast_count: number }>
+  >(
+    db,
+    `/api/public/artists/${encodeURIComponent("Artist A")}/categories`
+  )
+  assert.equal(artistCategories.response.status, 200)
+  assert.deepEqual(
+    artistCategories.body.map((category) => category.uuid),
+    [CATEGORY_A]
+  )
+  assert.equal(artistCategories.body[0].podcast_count, 2)
+  assert.deepEqual(
+    artistCategories.body[0].podcasts.map((podcast) => podcast.id),
+    [PODCAST_A, PODCAST_B]
+  )
+
+  const artistPlatforms = await getJson<
+    Array<PublicTaxonomyBody & { podcast_count: number }>
+  >(
+    db,
+    `/api/public/artists/${encodeURIComponent("Artist A")}/platforms`
+  )
+  assert.equal(artistPlatforms.response.status, 200)
+  // The mirror of listPublicPlatformArtists does not date-filter the related
+  // table, so the fake database returns future platforms here too; assert on
+  // the public platform's row instead of the full list.
+  const platformRow = artistPlatforms.body.find(
+    (platform) => platform.uuid === PLATFORM_A
+  )
+  assert.ok(platformRow)
+  assert.equal(platformRow.podcast_count, 2)
+  assert.deepEqual(
+    platformRow.podcasts.map((podcast) => podcast.id),
+    [PODCAST_A, PODCAST_B]
+  )
+
+  const exclusivePlaylists = await getJson<
+    Array<PublicPlaylistBody & { audioCount: number }>
+  >(
+    db,
+    `/api/public/artists/${encodeURIComponent("Artist A")}/playlists`
+  )
+  assert.equal(exclusivePlaylists.response.status, 200)
+  assert.deepEqual(
+    exclusivePlaylists.body.map((playlist) => playlist.id),
+    [PLAYLIST_A]
+  )
+  assert.equal(exclusivePlaylists.body[0].audioCount, 2)
+  assert.deepEqual(exclusivePlaylists.body[0].podcast_ids, [
+    PODCAST_B,
+    PODCAST_A,
+  ])
+  assert.ok(
+    exclusivePlaylists.sql.some((statement) =>
+      statement.includes("podcast_artists pa_other")
+    )
+  )
+
+  const anyPlaylists = await getJson<PublicPlaylistBody[]>(
+    db,
+    `/api/public/artists/${encodeURIComponent("Artist A")}/playlists?mode=any`
+  )
+  assert.equal(anyPlaylists.response.status, 200)
+  assert.deepEqual(
+    anyPlaylists.body.map((playlist) => playlist.id),
+    [PLAYLIST_A]
+  )
+  assert.ok(
+    anyPlaylists.sql.some((statement) =>
+      statement.includes("pa.podcast_id = api.podcast_id")
+    )
+  )
+
+  // Sub-resources 404 for an artist that is not public yet.
+  const futureArtistPodcasts = await getJson<{ error: string }>(
+    db,
+    `/api/public/artists/${ARTIST_FUTURE}/podcasts`
+  )
+  assert.equal(futureArtistPodcasts.response.status, 404)
+})
+
 test("public playlist routes filter future playlists, items, and embedded podcasts", async () => {
   const db = new FakeDatabase({ state: createCatalogueState() })
 

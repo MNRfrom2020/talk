@@ -90,9 +90,8 @@ export interface PublicTaxonomy {
   created_at: string
   podcast_count: number
   /**
-   * Platforms only: how many playlists hold at least one audio from this
-   * platform. Undefined for artists and categories, which have no such
-   * relation.
+   * Platforms and artists: how many playlists hold at least one audio from
+   * this taxonomy. Undefined for categories, which have no such relation.
    */
   playlist_count?: number
   podcasts: PublicPodcast[]

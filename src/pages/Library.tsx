@@ -64,7 +64,6 @@ export default function LibraryPage() {
                   {/* 5. Your Playlists (User-created) */}
                   <PlaylistList />
                 </div>
-                <hr className="h-20 border-transparent md:hidden" />
               </main>
             </ScrollArea>
           </SidebarInset>

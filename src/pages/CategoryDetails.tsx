@@ -272,7 +272,6 @@ const CategoryPage = () => {
                     )}
                   </TabsContent>
                 </Tabs>
-                <hr className="h-20 border-transparent md:hidden" />
               </main>
             </ScrollArea>
           </SidebarInset>

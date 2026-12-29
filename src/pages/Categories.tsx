@@ -59,11 +59,10 @@ const CategoriesPage = () => {
             <ScrollArea className="h-full w-full [&_[data-radix-scroll-area-viewport]>div]:!block [&_[data-radix-scroll-area-viewport]>div]:!w-full">
               <main
                 className={cn(
-                  "w-full space-y-8 p-4 sm:p-6 lg:p-8",
+                  "w-full space-y-8 p-4 sm:p-6 lg:p-8 pt-24 sm:pt-6 lg:pt-8",
                   "pb-24 md:pb-8",
                 )}
               >
-                <hr className="h-10 border-transparent md:hidden" />
                 {/* 🚀 Magic Fix: Added className="w-full" here to override Radix's table display shrink */}
                 <div className="w-full">
                   <h1 className="font-headline mb-6 text-3xl font-bold tracking-tight">
@@ -102,7 +101,6 @@ const CategoriesPage = () => {
                     </div>
                   )}
                 </div>
-                <hr className="h-10 border-transparent md:hidden" />
               </main>
             </ScrollArea>
           </SidebarInset>

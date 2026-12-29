@@ -6820,6 +6820,32 @@ async function fetchPlatformPlaylistCounts(db, platformIds) {
   }
   return counts;
 }
+async function fetchArtistPlaylistCounts(db, artistIds) {
+  const counts = /* @__PURE__ */ new Map();
+  if (artistIds.length === 0) return counts;
+  const result = await db.query(
+    `
+      SELECT
+        pa.artist_uuid::text AS artist_id,
+        count(DISTINCT api.playlist_id)::int AS playlist_count
+      FROM podcast_artists pa
+      JOIN artists a ON a.uuid = pa.artist_uuid
+      JOIN admin_playlist_items api ON api.podcast_id = pa.podcast_id
+      JOIN playlists pl ON pl.id = api.playlist_id
+      WHERE pa.artist_uuid = ANY($1::uuid[])
+        AND a.created_at <= now()
+        AND pl.created_at <= now()
+      GROUP BY pa.artist_uuid
+    `,
+    [artistIds]
+  );
+  for (const row of result.rows) {
+    const key = String(row.artist_id ?? "");
+    if (!key) continue;
+    counts.set(key, numericCount(row.playlist_count));
+  }
+  return counts;
+}
 function publicJsonResponse(request, appOrigin, body, status = 200) {
   return jsonResponse(request, appOrigin, body, status, {
     "Cache-Control": PUBLIC_CACHE_CONTROL
@@ -7048,9 +7074,17 @@ async function listPublicArtists(db, url) {
       }
     }
   }
-  const items = rows.map(
-    (row) => mapPublicTaxonomy(row, podcastsByArtist.get(String(row.uuid ?? "")) ?? [])
-  );
+  const playlistCounts = await fetchArtistPlaylistCounts(db, artistIds);
+  const items = rows.map((row) => {
+    const base = mapPublicTaxonomy(
+      row,
+      podcastsByArtist.get(String(row.uuid ?? "")) ?? []
+    );
+    return {
+      ...base,
+      playlist_count: playlistCounts.get(String(row.uuid ?? "")) ?? 0
+    };
+  });
   let count = items.length;
   if (pagination.paginated) {
     const countResult = await db.query(
@@ -7091,7 +7125,9 @@ async function getPublicArtist(db, uuid) {
     `,
     [uuid]
   );
-  return mapPublicTaxonomy(row, podcastResult.rows.map(mapPublicPodcast));
+  const playlistCounts = await fetchArtistPlaylistCounts(db, [uuid]);
+  const base = mapPublicTaxonomy(row, podcastResult.rows.map(mapPublicPodcast));
+  return { ...base, playlist_count: playlistCounts.get(uuid) ?? 0 };
 }
 async function listPublicCategories(db, url) {
   const pagination = parsePagination(
@@ -7660,10 +7696,271 @@ async function listPublicPlatformPlaylists(db, platformId, url) {
   );
   return { items, count, paginated: pagination.paginated };
 }
+async function listPublicArtistPodcasts(db, artistId, url) {
+  const pagination = parsePagination(url, PUBLIC_DEFAULT_LIMIT, PUBLIC_MAX_LIMIT);
+  const rowsResult = await db.query(
+    `
+      SELECT ${PUBLIC_PODCAST_SELECT_COLUMNS}
+      FROM podcast_artists pa
+      JOIN podcasts p ON p.id = pa.podcast_id
+      JOIN artists a ON a.uuid = pa.artist_uuid
+      WHERE pa.artist_uuid = $1::uuid
+        AND p.created_at <= now()
+        AND a.created_at <= now()
+      ORDER BY p.created_at DESC, p.id DESC
+      LIMIT $2 OFFSET $3
+    `,
+    [artistId, pagination.limit, pagination.offset]
+  );
+  const items = rowsResult.rows.map(mapPublicPodcast);
+  let count = items.length;
+  if (pagination.paginated) {
+    const countResult = await db.query(
+      `
+        SELECT count(*)::int AS count
+        FROM podcast_artists pa
+        JOIN podcasts p ON p.id = pa.podcast_id
+        JOIN artists a ON a.uuid = pa.artist_uuid
+        WHERE pa.artist_uuid = $1::uuid
+          AND p.created_at <= now()
+          AND a.created_at <= now()
+      `,
+      [artistId]
+    );
+    count = resultCount(countResult.rows, items.length);
+  }
+  return { items, count, paginated: pagination.paginated };
+}
+async function listPublicArtistCategories(db, artistId) {
+  const result = await db.query(
+    `SELECT
+      c.uuid::text AS uuid,
+      c.name,
+      c.description,
+      c.image_url,
+      c.created_at
+    FROM categories c
+    JOIN podcast_categories pc ON pc.category_uuid = c.uuid
+    JOIN podcasts p ON p.id = pc.podcast_id
+    WHERE c.created_at <= now()
+      AND p.created_at <= now()
+      AND EXISTS (
+        SELECT 1
+        FROM podcast_artists pa
+        WHERE pa.podcast_id = p.id
+          AND pa.artist_uuid = $1::uuid
+      )
+    GROUP BY c.uuid, c.name, c.description, c.image_url, c.created_at
+    ORDER BY c.name ASC, c.uuid ASC
+    `,
+    [artistId]
+  );
+  const rows = result.rows;
+  const podcastsByCategory = /* @__PURE__ */ new Map();
+  const categoryIds = rows.map(
+    (row) => typeof row.uuid === "string" ? row.uuid : String(row.uuid ?? "")
+  ).filter(Boolean);
+  if (categoryIds.length > 0) {
+    const podcastResult = await db.query(
+      `SELECT
+        pc.category_uuid::text AS relation_uuid,
+        pc.category_uuid::text AS category_uuid,
+        ${PUBLIC_PODCAST_SELECT_COLUMNS}
+      FROM podcast_categories pc
+      JOIN podcasts p ON p.id = pc.podcast_id
+      JOIN categories c ON c.uuid = pc.category_uuid
+      WHERE pc.category_uuid = ANY($1::uuid[])
+        AND p.created_at <= now()
+        AND c.created_at <= now()
+        AND EXISTS (
+          SELECT 1
+          FROM podcast_artists pa
+          WHERE pa.podcast_id = p.id
+            AND pa.artist_uuid = $2::uuid
+        )
+      ORDER BY p.created_at DESC, p.id DESC
+      `,
+      [categoryIds, artistId]
+    );
+    for (const row of podcastResult.rows) {
+      const key = String(row.relation_uuid ?? row.category_uuid ?? "");
+      if (!key) continue;
+      const list = podcastsByCategory.get(key);
+      const podcast = mapPublicPodcast(row);
+      if (list) {
+        list.push(podcast);
+      } else {
+        podcastsByCategory.set(key, [podcast]);
+      }
+    }
+  }
+  const items = rows.map(
+    (row) => mapPublicTaxonomy(row, podcastsByCategory.get(String(row.uuid ?? "")) ?? [])
+  );
+  return { items, count: items.length, paginated: false };
+}
+async function listPublicArtistPlatforms(db, artistId) {
+  const result = await db.query(
+    `SELECT
+      pf.uuid::text AS uuid,
+      pf.name,
+      pf.description,
+      pf.image_url,
+      pf.created_at,
+      count(DISTINCT pp.podcast_id)::int AS podcast_count
+    FROM platforms pf
+    JOIN podcast_platforms pp ON pp.platform_id = pf.uuid
+    JOIN podcasts p ON p.id = pp.podcast_id
+    WHERE p.created_at <= now()
+      AND EXISTS (
+        SELECT 1
+        FROM podcast_artists pa
+        WHERE pa.podcast_id = p.id
+          AND pa.artist_uuid = $1::uuid
+      )
+    GROUP BY pf.uuid, pf.name, pf.description, pf.image_url, pf.created_at
+    ORDER BY pf.name ASC, pf.uuid ASC
+    `,
+    [artistId]
+  );
+  const rows = result.rows;
+  const podcastsByPlatform = /* @__PURE__ */ new Map();
+  const platformIds = rows.map((row) => typeof row.uuid === "string" ? row.uuid : String(row.uuid ?? "")).filter(Boolean);
+  if (platformIds.length > 0) {
+    const podcastResult = await db.query(
+      `SELECT
+        pp.platform_id::text AS relation_uuid,
+        pp.platform_id::text AS platform_id,
+        ${PUBLIC_PODCAST_SELECT_COLUMNS}
+      FROM podcast_platforms pp
+      JOIN podcasts p ON p.id = pp.podcast_id
+      WHERE pp.platform_id = ANY($1::uuid[])
+        AND p.created_at <= now()
+      ORDER BY p.created_at DESC, p.id DESC
+      `,
+      [platformIds]
+    );
+    for (const row of podcastResult.rows) {
+      const key = String(row.relation_uuid ?? row.platform_id ?? "");
+      if (!key) continue;
+      const list = podcastsByPlatform.get(key);
+      const podcast = mapPublicPodcast(row);
+      if (list) {
+        list.push(podcast);
+      } else {
+        podcastsByPlatform.set(key, [podcast]);
+      }
+    }
+  }
+  const items = rows.map(
+    (row) => mapPublicTaxonomy(row, podcastsByPlatform.get(String(row.uuid ?? "")) ?? [])
+  );
+  let count = items.length;
+  return { items, count, paginated: false };
+}
+async function listPublicArtistPlaylists(db, artistId, url) {
+  const pagination = parsePagination(url, PUBLIC_DEFAULT_LIMIT, PUBLIC_MAX_LIMIT);
+  const exclusive = parseStringParam(url, "mode") !== "any";
+  const includeItems = parseStringParam(url, "include_items") !== "false";
+  const artistClause = exclusive ? `
+        AND NOT EXISTS (
+          SELECT 1
+          FROM admin_playlist_items api_other
+          JOIN podcasts p_other ON p_other.id = api_other.podcast_id
+          WHERE api_other.playlist_id = pl.id
+            AND p_other.created_at <= now()
+            AND NOT EXISTS (
+              SELECT 1
+              FROM podcast_artists pa_other
+              WHERE pa_other.podcast_id = api_other.podcast_id
+                AND pa_other.artist_uuid = $1::uuid
+            )
+        )` : `
+        AND EXISTS (
+          SELECT 1
+          FROM podcast_artists pa
+          WHERE pa.podcast_id = api.podcast_id
+            AND pa.artist_uuid = $1::uuid
+        )`;
+  const baseQuery = `
+      SELECT
+        pl.id::text AS id,
+        pl.name,
+        pl.description,
+        pl.cover_art,
+        pl.created_at,
+        count(DISTINCT api.podcast_id)::int AS audio_count
+      FROM playlists pl
+      JOIN admin_playlist_items api ON api.playlist_id = pl.id
+      JOIN podcasts p ON p.id = api.podcast_id
+      WHERE pl.created_at <= now()
+        AND p.created_at <= now()${artistClause}
+      GROUP BY pl.id, pl.name, pl.description, pl.cover_art, pl.created_at
+      HAVING count(DISTINCT api.podcast_id) > 0`;
+  const rowsResult = await db.query(
+    `${baseQuery}
+      ORDER BY pl.created_at DESC, pl.id DESC
+      LIMIT $2 OFFSET $3`,
+    [artistId, pagination.limit, pagination.offset]
+  );
+  const rows = rowsResult.rows;
+  let count = rows.length;
+  if (pagination.paginated) {
+    const countResult = await db.query(
+      `SELECT count(*)::int AS count FROM (${baseQuery}) AS artist_playlists`,
+      [artistId]
+    );
+    count = resultCount(countResult.rows, rows.length);
+  }
+  const podcastsByPlaylist = /* @__PURE__ */ new Map();
+  if (includeItems) {
+    const playlistIds = rows.map((row) => typeof row.id === "string" ? row.id : String(row.id ?? "")).filter(Boolean);
+    if (playlistIds.length > 0) {
+      const itemResult = await db.query(
+        `
+          SELECT
+            api.playlist_id::text AS relation_uuid,
+            api.playlist_id::text AS playlist_id,
+            api.sort_order,
+            ${PUBLIC_PODCAST_SELECT_COLUMNS}
+          FROM admin_playlist_items api
+          JOIN playlists pl ON pl.id = api.playlist_id
+          JOIN podcasts p ON p.id = api.podcast_id
+          WHERE api.playlist_id = ANY($1::uuid[])
+            AND pl.created_at <= now()
+            AND p.created_at <= now()
+          ORDER BY api.playlist_id ASC, api.sort_order ASC, api.id ASC
+        `,
+        [playlistIds]
+      );
+      for (const row of itemResult.rows) {
+        const key = String(row.relation_uuid ?? row.playlist_id ?? "");
+        if (!key) continue;
+        const list = podcastsByPlaylist.get(key);
+        const podcast = mapPublicPodcast(row);
+        if (list) {
+          list.push(podcast);
+        } else {
+          podcastsByPlaylist.set(key, [podcast]);
+        }
+      }
+    }
+  }
+  const items = rows.map(
+    (row) => mapPublicPlaylist(row, podcastsByPlaylist.get(String(row.id ?? "")) ?? [])
+  );
+  return { items, count, paginated: pagination.paginated };
+}
 var PLATFORM_SUBRESOURCES = /* @__PURE__ */ new Set([
   "artists",
   "podcasts",
   "categories",
+  "playlists"
+]);
+var ARTIST_SUBRESOURCES = /* @__PURE__ */ new Set([
+  "podcasts",
+  "categories",
+  "platforms",
   "playlists"
 ]);
 async function resolvePlatformId(db, id) {
@@ -7680,6 +7977,20 @@ async function resolvePlatformId(db, id) {
   );
   return result.rows[0] ? String(result.rows[0].uuid) : null;
 }
+async function resolveArtistId(db, id) {
+  if (isUuid(id)) {
+    const result2 = await db.query(
+      "SELECT uuid::text AS uuid FROM artists a WHERE a.uuid = $1::uuid AND a.created_at <= now() LIMIT 1",
+      [id]
+    );
+    return result2.rows[0] ? id : null;
+  }
+  const result = await db.query(
+    "SELECT uuid::text AS uuid FROM artists a WHERE lower(a.name) = lower($1) AND a.created_at <= now() ORDER BY a.created_at ASC, a.uuid ASC LIMIT 1",
+    [id]
+  );
+  return result.rows[0] ? String(result.rows[0].uuid) : null;
+}
 function validatePublicPath(segments) {
   const resource = segments[2];
   if (resource !== "podcasts" && resource !== "artists" && resource !== "categories" && resource !== "platforms" && resource !== "playlists") {
@@ -7691,11 +8002,12 @@ function validatePublicPath(segments) {
     if (!isUuid(id)) throw new ApiError(400, "invalid_id");
     return { resource, id, sub: null };
   }
-  if (segments.length === 5 && resource === "platforms") {
+  if (segments.length === 5 && (resource === "platforms" || resource === "artists")) {
     const id = segments[3];
     if (id === "") throw new ApiError(404, "not_found");
     const sub = segments[4];
-    if (!PLATFORM_SUBRESOURCES.has(sub)) throw new ApiError(404, "not_found");
+    const subresources = resource === "platforms" ? PLATFORM_SUBRESOURCES : ARTIST_SUBRESOURCES;
+    if (!subresources.has(sub)) throw new ApiError(404, "not_found");
     return { resource, id, sub };
   }
   throw new ApiError(404, "not_found");
@@ -7731,6 +8043,40 @@ async function handlePublicRequest(request, appOrigin, db) {
           appOrigin,
           "artists",
           await listPublicArtists(db, url)
+        );
+      }
+      if (sub !== null) {
+        const artistId = await resolveArtistId(db, id);
+        if (!artistId) throw new ApiError(404, "not_found");
+        if (sub === "podcasts") {
+          return listResponse2(
+            request,
+            appOrigin,
+            "podcasts",
+            await listPublicArtistPodcasts(db, artistId, url)
+          );
+        }
+        if (sub === "categories") {
+          return listResponse2(
+            request,
+            appOrigin,
+            "categories",
+            await listPublicArtistCategories(db, artistId)
+          );
+        }
+        if (sub === "platforms") {
+          return listResponse2(
+            request,
+            appOrigin,
+            "platforms",
+            await listPublicArtistPlatforms(db, artistId)
+          );
+        }
+        return listResponse2(
+          request,
+          appOrigin,
+          "playlists",
+          await listPublicArtistPlaylists(db, artistId, url)
         );
       }
       const artist = await getPublicArtist(db, id);

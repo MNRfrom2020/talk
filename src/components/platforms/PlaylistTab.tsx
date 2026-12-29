@@ -12,10 +12,13 @@ import { cn } from "@/lib/utils";
 
 const PAGE_SIZE = 18;
 
+export type EntityKind = "platform" | "artist";
+
 type PlaylistMode = "exclusive" | "any";
 
 interface PlaylistTabProps {
-  platformName: string;
+  kind: EntityKind;
+  name: string;
 }
 
 function parsePage(raw: string | null): number {
@@ -59,7 +62,8 @@ function PlaylistGridSkeleton() {
   );
 }
 
-export default function PlaylistTab({ platformName }: PlaylistTabProps) {
+export default function PlaylistTab({ kind, name }: PlaylistTabProps) {
+  const entityLabel = kind === "artist" ? "artist" : "platform";
   const [searchParams, setSearchParams] = useSearchParams();
   const mode = parseMode(searchParams.get("playlistMode"));
   const page = parsePage(searchParams.get("playlistPage"));
@@ -77,13 +81,21 @@ export default function PlaylistTab({ platformName }: PlaylistTabProps) {
     setIsLoading(true);
     setError(false);
 
-    apiClient
-      .getPlatformPlaylists(platformName, {
-        mode,
-        page,
-        limit: PAGE_SIZE,
-        include_items: true,
-      })
+    const fetchPromise =
+      kind === "artist"
+        ? apiClient.getArtistPlaylists(name, {
+            mode,
+            page,
+            limit: PAGE_SIZE,
+            include_items: true,
+          })
+        : apiClient.getPlatformPlaylists(name, {
+            mode,
+            page,
+            limit: PAGE_SIZE,
+            include_items: true,
+          });
+    fetchPromise
       .then((result) => {
         if (!active) return;
         setPlaylists(result.playlists);
@@ -103,7 +115,7 @@ export default function PlaylistTab({ platformName }: PlaylistTabProps) {
     return () => {
       active = false;
     };
-  }, [platformName, mode, page, retryCount]);
+  }, [kind, name, mode, page, retryCount]);
 
   useEffect(() => {
     if (lastPageRef.current === null) {
@@ -142,8 +154,8 @@ export default function PlaylistTab({ platformName }: PlaylistTabProps) {
 
   const emptyMessage =
     mode === "exclusive"
-      ? "No exclusive playlists found for this platform."
-      : "No playlists include audios from this platform.";
+      ? `No exclusive playlists found for this ${entityLabel}.`
+      : `No playlists include audios from this ${entityLabel}.`;
 
   const renderResults = () => {
     if (isLoading) {

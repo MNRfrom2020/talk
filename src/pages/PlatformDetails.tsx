@@ -122,7 +122,7 @@ const PlatformDetailsPage = () => {
                 ) : platform ? (
                   <>
                     <PlatformHeader
-                      platform={platform}
+                      entity={platform}
                       onPlayAll={() => {
                         if (podcasts.length > 0) {
                           // play(podcasts[0].id, podcasts, { expand: true });
@@ -136,13 +136,13 @@ const PlatformDetailsPage = () => {
                         <TabsTrigger value="playlist">Playlist</TabsTrigger>
                       </TabsList>
                       <TabsContent className="mt-10" value="home">
-                        <HomeTab platformName={platformName} />
+                        <HomeTab kind="platform" name={platformName} />
                       </TabsContent>
                       <TabsContent className="mt-8" value="audio">
-                        <AudioTab platformName={platformName} />
+                        <AudioTab kind="platform" name={platformName} />
                       </TabsContent>
-                      <TabsContent value="playlist">
-                        <PlaylistTab platformName={platformName} />
+                      <TabsContent className="mt-8" value="playlist">
+                        <PlaylistTab kind="platform" name={platformName} />
                       </TabsContent>
                     </Tabs>
                   </>

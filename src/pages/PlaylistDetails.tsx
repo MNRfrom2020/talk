@@ -529,7 +529,7 @@ const PlaylistPage = () => {
           <AppSidebar />
           <SidebarInset className="flex flex-1 flex-col">
             <ScrollArea className="h-full">
-              <main className="p-4 sm:p-6 lg:p-8">
+              <main className="p-4 sm:p-6 lg:p-8 pb-24 md:pb-8">
                 <hr className="h-20 border-transparent md:hidden" />
                 <div className="mb-6 flex flex-col items-start justify-between gap-4 md:flex-row md:items-center">
                   <div className="flex-1">
@@ -667,7 +667,6 @@ const PlaylistPage = () => {
                     </p>
                   </div>
                 )}
-                 <hr className="h-20 border-transparent md:hidden" />
               </main>
             </ScrollArea>
           </SidebarInset>

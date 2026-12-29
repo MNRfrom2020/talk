@@ -4,7 +4,7 @@ import PodcastGridSkeleton from "./PodcastGridSkeleton";
 /** Header + card grid shown while playlist details are being fetched. */
 export default function PlaylistDetailsSkeleton() {
   return (
-    <div className="p-4 sm:p-6 lg:p-8">
+    <div className="p-4 sm:p-6 lg:p-8 pb-24 md:pb-8">
       <hr className="h-20 border-transparent md:hidden" />
       <div className="mb-6 flex flex-col items-start justify-between gap-4 md:flex-row md:items-center">
         <div className="w-full flex-1">
@@ -23,7 +23,6 @@ export default function PlaylistDetailsSkeleton() {
         </div>
       </div>
       <PodcastGridSkeleton count={12} className="pb-4 md:pb-8" />
-      <hr className="h-20 border-transparent md:hidden" />
     </div>
   );
 }

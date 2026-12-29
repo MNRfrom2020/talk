@@ -11,8 +11,11 @@ import { cn } from "@/lib/utils";
 
 const PAGE_SIZE = 18;
 
+export type EntityKind = "platform" | "artist";
+
 interface AudioTabProps {
-  platformName: string;
+  kind: EntityKind;
+  name: string;
 }
 
 function parsePage(raw: string | null): number {
@@ -35,7 +38,8 @@ function pageItems(currentPage: number, totalPages: number): Array<number | "ell
   return items;
 }
 
-export default function AudioTab({ platformName }: AudioTabProps) {
+export default function AudioTab({ kind, name }: AudioTabProps) {
+  const entityLabel = kind === "artist" ? "artist" : "platform";
   const [searchParams, setSearchParams] = useSearchParams();
   const page = parsePage(searchParams.get("page"));
   const [podcasts, setPodcasts] = useState<Podcast[]>([]);
@@ -51,12 +55,11 @@ export default function AudioTab({ platformName }: AudioTabProps) {
     setIsLoading(true);
     setError(false);
 
-    apiClient
-      .getPlatformPodcasts(platformName, {
-        page,
-        limit: PAGE_SIZE,
-        sort: "latest",
-      })
+    const fetchPromise =
+      kind === "artist"
+        ? apiClient.getArtistPodcasts(name, { page, limit: PAGE_SIZE })
+        : apiClient.getPlatformPodcasts(name, { page, limit: PAGE_SIZE });
+    fetchPromise
       .then((result) => {
         if (!active) return;
         setPodcasts(result.podcasts);
@@ -64,7 +67,7 @@ export default function AudioTab({ platformName }: AudioTabProps) {
       })
       .catch((err) => {
         if (!active) return;
-        console.error("Error fetching platform podcasts:", err);
+        console.error("Error fetching platform audios:", err);
         setPodcasts([]);
         setTotalPages(0);
         setError(true);
@@ -76,7 +79,7 @@ export default function AudioTab({ platformName }: AudioTabProps) {
     return () => {
       active = false;
     };
-  }, [platformName, page, retryCount]);
+  }, [kind, name, page, retryCount]);
 
   useEffect(() => {
     if (lastPageRef.current === null) {
@@ -114,7 +117,7 @@ export default function AudioTab({ platformName }: AudioTabProps) {
         <PodcastGridSkeleton count={PAGE_SIZE} />
       ) : error ? (
         <CatalogueErrorState
-          title="Could not load platform audios"
+          title={`Could not load ${entityLabel} audios`}
           onRetry={() => setRetryCount((count) => count + 1)}
         />
       ) : podcasts.length > 0 ? (
@@ -187,7 +190,7 @@ export default function AudioTab({ platformName }: AudioTabProps) {
       ) : (
         <div className="flex h-48 items-center justify-center rounded-md border border-dashed">
           <p className="text-muted-foreground">
-            No podcasts found for this platform.
+            No podcasts found for this {entityLabel}.
           </p>
         </div>
       )}

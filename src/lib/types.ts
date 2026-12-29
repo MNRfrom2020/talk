@@ -39,6 +39,36 @@ export type PlatformArtist = {
 };
 
 /**
+ * Structural header shape shared by the platform and artist pages: whatever
+ * the shared header needs without caring which taxonomy it renders.
+ * `Platform` satisfies it as-is.
+ */
+export type EntityHeader = {
+  name: string;
+  description?: string | null;
+  image_url?: string | null;
+  podcast_count: number;
+  /** Playlists holding at least one audio from this taxonomy. */
+  playlist_count?: number | null;
+  /** Embedded audios; only `.length` is read (Play all). */
+  podcasts: readonly unknown[];
+};
+
+/**
+ * Platform row on an artist page's Home tab, as served by the artist
+ * sub-resource endpoints — `PlatformArtist` plus the playlist count.
+ */
+export type ArtistPlatform = {
+  uuid: string;
+  name: string;
+  description: string;
+  image_url: string | null;
+  podcast_count: number;
+  playlist_count?: number | null;
+  created_at?: string;
+};
+
+/**
  * Playlist as served by the platform sub-resource endpoints — the same shape
  * as `Playlist`, just surfaced under its own name for the platform tabs.
  */
