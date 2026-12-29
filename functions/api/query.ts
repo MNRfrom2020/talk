@@ -65,7 +65,7 @@ export function parseSearch(url: URL, names = ["search", "q"]): string | null {
     if (trimmed.length > 200) {
       throw new ApiError(400, "invalid_query")
     }
-    if (trimmed) return trimmed
+    if (trimmed) return trimmed.normalize("NFC").replace(/\s+/g, " ")
   }
   return null
 }

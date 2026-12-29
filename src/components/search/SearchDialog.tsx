@@ -1,6 +1,6 @@
 
 
-import { useState, useEffect, type ReactNode, type MouseEvent } from "react";
+import { useState, useEffect, useRef, type ReactNode, type MouseEvent } from "react";
 
 import {
   Play,
@@ -10,10 +10,11 @@ import {
   Heart,
   MoreVertical,
   X,
+  Loader2,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 
-import { usePodcast } from "@/context/PodcastContext";
+import { apiClient } from "@/lib/api-client";
 import { usePlayer } from "@/context/PlayerContext";
 import type { Podcast } from "@/lib/types";
 import { Button } from "@/components/ui/button";
@@ -201,7 +202,8 @@ const Placeholder = () => (
     <Search className="h-16 w-16 text-muted-foreground/30" />
     <h3 className="text-lg font-semibold">Search for Audios</h3>
     <p className="max-w-xs text-sm text-muted-foreground">
-      Find your favorite audios, artists, and categories in an instant.
+      Find your favorite audios, artists, categories, and platforms in an
+      instant.
     </p>
   </div>
 );
@@ -219,44 +221,102 @@ const NoResults = ({ query }: { query: string }) => (
 export function SearchDialog({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
   const [searchResults, setSearchResults] = useState<Podcast[]>([]);
-  const { podcasts, isLoading: podcastsLoading } = usePodcast();
+  const [isSearchLoading, setIsSearchLoading] = useState(false);
+  const [searchError, setSearchError] = useState(false);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const [hasMoreResults, setHasMoreResults] = useState(false);
+  const requestIdRef = useRef(0);
   const { play } = usePlayer();
 
+  // 300ms debounce on the search input so each keystroke doesn't hit the API.
   useEffect(() => {
-    if (searchQuery.length > 2) {
-      const lowerCaseQuery = searchQuery.toLowerCase();
-      const results = podcasts.filter((podcast) => {
-        const artistMatch = Array.isArray(podcast.artist)
-          ? podcast.artist.some((artist) =>
-              artist.toLowerCase().includes(lowerCaseQuery),
-            )
-          : podcast.artist?.toLowerCase().includes(lowerCaseQuery);
+    const timer = setTimeout(() => {
+      setDebouncedQuery(searchQuery);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
 
-        return (
-          podcast.title.toLowerCase().includes(lowerCaseQuery) ||
-          artistMatch ||
-          podcast.categories.some((cat: any) =>
-            cat.toLowerCase().includes(lowerCaseQuery),
-          )
-        );
-      });
-      setSearchResults(results);
-    } else {
+  // Server-side search via the public podcasts endpoint. A request ID counter
+  // guards against stale out-of-order responses when the user types quickly.
+  useEffect(() => {
+    if (debouncedQuery.length < 3) {
       setSearchResults([]);
+      setSearchError(false);
+      setIsSearchLoading(false);
+      setHasMoreResults(false);
+      return;
     }
-  }, [searchQuery, podcasts]);
+
+    const currentRequestId = ++requestIdRef.current;
+    setIsSearchLoading(true);
+    setSearchError(false);
+
+    apiClient
+      .get("podcasts.php", {
+        action: "list",
+        search: debouncedQuery.normalize("NFC"),
+        limit: 20,
+        offset: 0,
+      })
+      .then((results) => {
+        if (currentRequestId !== requestIdRef.current) return;
+        const batch = Array.isArray(results) ? results : [];
+        setSearchResults(batch);
+        setHasMoreResults(batch.length === 20);
+        setIsSearchLoading(false);
+      })
+      .catch((err) => {
+        if (currentRequestId !== requestIdRef.current) return;
+        console.error("Search failed:", err);
+        setSearchResults([]);
+        setSearchError(true);
+        setIsSearchLoading(false);
+      });
+  }, [debouncedQuery]);
 
   useEffect(() => {
     if (!open) {
       setSearchQuery("");
+      setDebouncedQuery("");
       setSearchResults([]);
+      setIsSearchLoading(false);
+      setSearchError(false);
+      setIsLoadingMore(false);
+      setHasMoreResults(false);
     }
   }, [open]);
 
   const handlePlayAndClose = (podcastId: string) => {
-    play(podcastId, podcasts);
+    play(podcastId, searchResults);
     setOpen(false);
+  };
+
+  const loadMore = () => {
+    if (isLoadingMore || !hasMoreResults) return;
+    const currentRequestId = ++requestIdRef.current;
+    setIsLoadingMore(true);
+
+    apiClient
+      .get("podcasts.php", {
+        action: "list",
+        search: debouncedQuery.normalize("NFC"),
+        limit: 20,
+        offset: searchResults.length,
+      })
+      .then((results) => {
+        if (currentRequestId !== requestIdRef.current) return;
+        const batch = Array.isArray(results) ? results : [];
+        setSearchResults((prev) => [...prev, ...batch]);
+        setHasMoreResults(batch.length === 20);
+        setIsLoadingMore(false);
+      })
+      .catch((err) => {
+        if (currentRequestId !== requestIdRef.current) return;
+        console.error("Search load more failed:", err);
+        setIsLoadingMore(false);
+      });
   };
 
   return (
@@ -266,7 +326,7 @@ export function SearchDialog({ children }: { children: ReactNode }) {
         <DialogHeader className="sr-only">
           <DialogTitle>Search Audios</DialogTitle>
           <DialogDescription>
-            Search for audios by title, artist, or category.
+            Search for audios by title, artist, category, or platform.
           </DialogDescription>
         </DialogHeader>
         <div className="flex items-center gap-4 border-b p-4">
@@ -275,7 +335,7 @@ export function SearchDialog({ children }: { children: ReactNode }) {
             <Input
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search for audios, artists, or categories..."
+              placeholder="Search for audios, artists, categories, or platforms..."
               className="h-12 pl-10 pr-10 text-lg"
               autoFocus
             />
@@ -297,20 +357,77 @@ export function SearchDialog({ children }: { children: ReactNode }) {
           <div className="p-4">
             {searchQuery.length <= 2 ? (
               <Placeholder />
-            ) : podcastsLoading ? (
+            ) : searchError ? (
+              <section className="flex h-full flex-col items-center justify-center gap-4 py-8 text-center">
+                <h3 className="text-lg font-semibold">Search failed</h3>
+                <p className="max-w-xs text-sm text-muted-foreground">
+                  Could not load search results. Please try again.
+                </p>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setSearchError(false);
+                    setIsSearchLoading(true);
+                    const currentRequestId = ++requestIdRef.current;
+                    apiClient
+                      .get("podcasts.php", {
+                        action: "list",
+                        search: debouncedQuery.normalize("NFC"),
+                        limit: 20,
+                        offset: 0,
+                      })
+                      .then((results) => {
+                        if (currentRequestId !== requestIdRef.current) return;
+                        const batch = Array.isArray(results) ? results : [];
+                        setSearchResults(batch);
+                        setHasMoreResults(batch.length === 20);
+                        setIsSearchLoading(false);
+                      })
+                      .catch(() => {
+                        setSearchError(true);
+                        setIsSearchLoading(false);
+                      });
+                  }}
+                >
+                  Retry
+                </Button>
+              </section>
+            ) : isSearchLoading ? (
               <SearchResultsSkeleton />
             ) : searchResults.length > 0 ? (
-              <ul className="space-y-2">
-                <AnimatePresence>
-                  {searchResults.map((podcast) => (
-                    <SearchResultItem
-                      key={podcast.id}
-                      podcast={podcast}
-                      onPlay={handlePlayAndClose}
-                    />
-                  ))}
-                </AnimatePresence>
-              </ul>
+              <>
+                <ul className="space-y-2">
+                  <AnimatePresence>
+                    {searchResults.map((podcast) => (
+                      <SearchResultItem
+                        key={podcast.id}
+                        podcast={podcast}
+                        onPlay={handlePlayAndClose}
+                      />
+                    ))}
+                  </AnimatePresence>
+                </ul>
+                {hasMoreResults && (
+                  <div className="flex items-center justify-center py-4">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={isLoadingMore}
+                      onClick={loadMore}
+                    >
+                      {isLoadingMore ? (
+                        <>
+                          <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                          Loading more…
+                        </>
+                      ) : (
+                        "Load more"
+                      )}
+                    </Button>
+                  </div>
+                )}
+              </>
             ) : (
               <NoResults query={searchQuery} />
             )}

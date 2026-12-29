@@ -167,16 +167,18 @@ function buildPublicPodcastWhere(url: URL, values: unknown[]): string[] {
 
   const search = parseSearch(url)
   if (search !== null) {
-    const pattern = addParam(values, `%${search}%`)
+    // Escape LIKE metacharacters so user-typed %, _, \ are matched literally.
+    const escapedSearch = search.replace(/[\\%_]/g, (char) => `\\${char}`)
+    const pattern = addParam(values, `%${escapedSearch}%`)
     clauses.push(`(
-      p.title ILIKE ${pattern}
+      p.title ILIKE ${pattern} ESCAPE '\'
       OR EXISTS (
         SELECT 1
         FROM podcast_artists pa_search
         JOIN artists a_search ON a_search.uuid = pa_search.artist_uuid
         WHERE pa_search.podcast_id = p.id
           AND a_search.created_at <= now()
-          AND a_search.name ILIKE ${pattern}
+          AND a_search.name ILIKE ${pattern} ESCAPE '\'
       )
       OR EXISTS (
         SELECT 1
@@ -184,7 +186,7 @@ function buildPublicPodcastWhere(url: URL, values: unknown[]): string[] {
         JOIN categories c_search ON c_search.uuid = pc_search.category_uuid
         WHERE pc_search.podcast_id = p.id
           AND c_search.created_at <= now()
-          AND c_search.name ILIKE ${pattern}
+          AND c_search.name ILIKE ${pattern} ESCAPE '\'
       )
       OR EXISTS (
         SELECT 1
@@ -192,7 +194,7 @@ function buildPublicPodcastWhere(url: URL, values: unknown[]): string[] {
         JOIN platforms pf_search ON pf_search.uuid = pp_search.platform_id
         WHERE pp_search.podcast_id = p.id
           AND pf_search.created_at <= now()
-          AND pf_search.name ILIKE ${pattern}
+          AND pf_search.name ILIKE ${pattern} ESCAPE '\'
       )
     )`)
   }
@@ -289,17 +291,35 @@ export async function listPublicPodcasts(
   const clauses = buildPublicPodcastWhere(url, whereValues)
   const whereSql = clauses.join(" AND ")
 
+  const orderDirection = orderBy.endsWith(" ASC") ? "ASC" : "DESC"
+
+  // Search ranking: exact title match first, then title prefix match, then
+  // remaining matches; fall back to the configured sort as tie-breaker.
+  let orderSql = `${orderBy}, p.id ${orderDirection}`
+  const search = parseSearch(url)
+  if (search !== null) {
+    const escapedSearch = search.replace(/[\\%_]/g, (char) => `\\${char}`)
+    const exactParam = addParam(whereValues, search)
+    const prefixParam = addParam(whereValues, `${escapedSearch}%`)
+    orderSql = `
+      CASE
+        WHEN LOWER(p.title) = LOWER(${exactParam}) THEN 0
+        WHEN p.title ILIKE ${prefixParam} ESCAPE '\' THEN 1
+        ELSE 2
+      END,
+      ${orderBy}, p.id ${orderDirection}`
+  }
+
   const listValues = [...whereValues]
   const limitParam = addParam(listValues, pagination.limit)
   const offsetParam = addParam(listValues, pagination.offset)
-  const orderDirection = orderBy.endsWith(" ASC") ? "ASC" : "DESC"
 
   const result = await db.query<Row>(
     `
       SELECT ${PODCAST_SELECT_COLUMNS}
       FROM podcasts p
       WHERE ${whereSql}
-      ORDER BY ${orderBy}, p.id ${orderDirection}
+      ORDER BY ${orderSql}
       LIMIT ${limitParam} OFFSET ${offsetParam}
     `,
     listValues

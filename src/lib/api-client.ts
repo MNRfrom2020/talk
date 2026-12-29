@@ -404,6 +404,7 @@ export const apiClient = {
       offset,
       category: params.category,
       artist: params.artist,
+      search: params.search || undefined,
       podcast_ids: ids && ids.length > 0 ? ids.join(",") : undefined,
     });
 
