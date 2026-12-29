@@ -1,6 +1,4 @@
-import { Link } from "react-router-dom";
 import { AnimatePresence } from "framer-motion";
-import { Card } from "@/components/ui/card";
 import AppSidebar from "@/components/layout/AppSidebar";
 import BottomNavBar from "@/components/layout/BottomNavBar";
 import Player from "@/components/layout/Player";
@@ -11,12 +9,22 @@ import { cn } from "@/lib/utils";
 import { usePlayer } from "@/context/PlayerContext";
 import { useEffect, useState } from "react";
 import { apiClient } from "@/lib/api-client";
-import TileGridSkeleton from "@/components/skeletons/TileGridSkeleton";
+import { LayoutGrid } from "lucide-react";
+import CatalogueGridSkeleton from "@/components/catalogue/CatalogueGridSkeleton";
+import CatalogueCard from "@/components/catalogue/CatalogueCard";
 import CatalogueErrorState from "@/components/CatalogueErrorState";
+
+/** Row shape returned by the public categories endpoint. */
+type CatalogueRow = {
+  name: string;
+  image_url?: string | null;
+  podcast_count?: number | null;
+};
 
 const CategoriesPage = () => {
   const { isExpanded } = usePlayer();
   const [categories, setCategories] = useState<string[]>([]);
+  const [categoryRows, setCategoryRows] = useState<CatalogueRow[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState(false);
 
@@ -26,6 +34,9 @@ const CategoriesPage = () => {
     try {
       const meta = await apiClient.get("podcasts.php", { action: "meta" });
       setCategories(meta.categories || []);
+      setCategoryRows(
+        Array.isArray(meta.categoryRows) ? meta.categoryRows : [],
+      );
     } catch (err) {
       console.error("Error fetching categories:", err);
       setError(true);
@@ -60,27 +71,28 @@ const CategoriesPage = () => {
                   </h1>
                   
                   {isLoading ? (
-                    <TileGridSkeleton
-                      count={12}
-                      className="w-full gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6"
-                    />
+                    <CatalogueGridSkeleton count={12} className="gap-3" />
                   ) : error ? (
                     <CatalogueErrorState
                       onRetry={() => void fetchCategories()}
                     />
                   ) : categories.length > 0 ? (
                     <div className="w-full grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
-                      {categories.map((category) => (
-                        <Link
-                          to={`/categories/${encodeURIComponent(category)}`}
-                          key={category}
-                          className="w-full"
-                        >
-                          <Card className="grid h-full min-h-24 w-full place-items-center bg-secondary p-4 text-center font-semibold text-secondary-foreground transition-colors hover:bg-primary hover:text-primary-foreground">
-                            {category}
-                          </Card>
-                        </Link>
-                      ))}
+                      {categories.map((category) => {
+                        const row = categoryRows.find(
+                          (item) => item?.name === category,
+                        );
+                        return (
+                          <CatalogueCard
+                            key={category}
+                            to={`/categories/${encodeURIComponent(category)}`}
+                            name={category}
+                            imageUrl={row?.image_url}
+                            icon={LayoutGrid}
+                            podcastCount={row?.podcast_count}
+                          />
+                        );
+                      })}
                     </div>
                   ) : (
                     <div className="flex h-48 items-center justify-center rounded-md border border-dashed">

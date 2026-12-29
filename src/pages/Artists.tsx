@@ -1,4 +1,4 @@
-import { Link, useSearchParams } from "react-router-dom";
+import { useSearchParams } from "react-router-dom";
 import { AnimatePresence } from "framer-motion";
 import { Card } from "@/components/ui/card";
 import AppSidebar from "@/components/layout/AppSidebar";
@@ -11,17 +11,22 @@ import { cn } from "@/lib/utils";
 import { usePlayer } from "@/context/PlayerContext";
 import { useEffect, useState } from "react";
 import { apiClient } from "@/lib/api-client";
-import TileGridSkeleton from "@/components/skeletons/TileGridSkeleton";
+import CatalogueGridSkeleton from "@/components/catalogue/CatalogueGridSkeleton";
+import CatalogueCard from "@/components/catalogue/CatalogueCard";
 import CatalogueErrorState from "@/components/CatalogueErrorState";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Skeleton } from "@/components/ui/skeleton";
-import PlatformAvatar from "@/components/platforms/PlatformAvatar";
+import { Mic, Radio } from "lucide-react";
 import type { Platform } from "@/lib/types";
 
 type CatalogueTab = "artists" | "platforms";
 
-const tabTriggerClassName =
-  "rounded-md px-4 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:bg-[#171717] hover:text-neutral-200 data-[state=active]:bg-[#146321] data-[state=active]:text-[#4AD94C] data-[state=active]:shadow-none";
+/** Row shape returned by the public artists/categories endpoints. */
+type CatalogueRow = {
+  name: string;
+  image_url?: string | null;
+  podcast_count?: number | null;
+};
 
 const ArtistsPage = () => {
   const { isExpanded } = usePlayer();
@@ -30,6 +35,7 @@ const ArtistsPage = () => {
     searchParams.get("tab") === "platforms" ? "platforms" : "artists";
 
   const [artists, setArtists] = useState<string[]>([]);
+  const [artistRows, setArtistRows] = useState<CatalogueRow[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState(false);
 
@@ -45,6 +51,7 @@ const ArtistsPage = () => {
     try {
       const meta = await apiClient.get("podcasts.php", { action: "meta" });
       setArtists(meta.artists || []);
+      setArtistRows(Array.isArray(meta.artistRows) ? meta.artistRows : []);
     } catch (err) {
       console.error("Error fetching artists:", err);
       setError(true);
@@ -116,48 +123,40 @@ const ArtistsPage = () => {
                   onValueChange={handleTabChange}
                   className="w-full"
                 >
-                  <div className="mb-6 flex flex-col items-start gap-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="mb-6 flex flex-col items-start gap-4">
                     <h1 className="font-headline text-3xl font-bold tracking-tight">
                       {activeTab === "platforms" ? "Platforms" : "Artists"}
                     </h1>
-                    <TabsList
-                      aria-label="Browse by"
-                      className="inline-flex h-auto items-center justify-start gap-1 rounded-lg border border-[#146321]/70 bg-[#0F0F0F] p-1 text-muted-foreground"
-                    >
-                      <TabsTrigger
-                        value="artists"
-                        className={tabTriggerClassName}
-                      >
-                        Artists
-                      </TabsTrigger>
-                      <TabsTrigger
-                        value="platforms"
-                        className={tabTriggerClassName}
-                      >
-                        Platforms
-                      </TabsTrigger>
+                    <TabsList aria-label="Browse by">
+                      <TabsTrigger value="artists">Artists</TabsTrigger>
+                      <TabsTrigger value="platforms">Platforms</TabsTrigger>
                     </TabsList>
                   </div>
 
                   <TabsContent value="artists" className="mt-0">
                     {isLoading ? (
-                      <TileGridSkeleton count={12} className="gap-4" />
+                      <CatalogueGridSkeleton count={12} />
                     ) : error ? (
                       <CatalogueErrorState
                         onRetry={() => void fetchArtists()}
                       />
                     ) : artists.length > 0 ? (
                       <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
-                        {artists.map((artist) => (
-                          <Link
-                            to={`/artists/${encodeURIComponent(artist)}`}
-                            key={artist}
-                          >
-                            <Card className="grid h-full min-h-24 place-items-center bg-secondary p-4 text-center font-semibold text-secondary-foreground transition-colors hover:bg-primary hover:text-primary-foreground">
-                              {artist}
-                            </Card>
-                          </Link>
-                        ))}
+                        {artists.map((artist) => {
+                          const row = artistRows.find(
+                            (item) => item?.name === artist,
+                          );
+                          return (
+                            <CatalogueCard
+                              key={artist}
+                              to={`/artists/${encodeURIComponent(artist)}`}
+                              name={artist}
+                              imageUrl={row?.image_url}
+                              icon={Mic}
+                              podcastCount={row?.podcast_count}
+                            />
+                          );
+                        })}
                       </div>
                     ) : (
                       <div className="flex h-48 items-center justify-center rounded-md border border-dashed">
@@ -197,32 +196,14 @@ const ArtistsPage = () => {
                     ) : platforms.length > 0 ? (
                       <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
                         {platforms.map((platform) => (
-                          <Link
-                            to={`/platforms/${encodeURIComponent(platform.name)}`}
+                          <CatalogueCard
                             key={platform.uuid}
-                            className="h-full"
-                          >
-                            <Card className="flex h-full min-h-[8.5rem] flex-col items-center justify-center gap-3 bg-secondary p-4 text-center text-secondary-foreground transition-colors hover:bg-primary hover:text-primary-foreground">
-                              <PlatformAvatar
-                                src={platform.image_url}
-                                className="h-12 w-12"
-                              />
-                              <div className="min-w-0">
-                                <div className="line-clamp-2 font-semibold">
-                                  {platform.name}
-                                </div>
-                                {typeof platform.podcast_count ===
-                                "number" ? (
-                                  <div className="mt-0.5 text-xs opacity-80">
-                                    {platform.podcast_count}{" "}
-                                    {platform.podcast_count === 1
-                                      ? "podcast"
-                                      : "podcasts"}
-                                  </div>
-                                ) : null}
-                              </div>
-                            </Card>
-                          </Link>
+                            to={`/platforms/${encodeURIComponent(platform.name)}`}
+                            name={platform.name}
+                            imageUrl={platform.image_url}
+                            icon={Radio}
+                            podcastCount={platform.podcast_count}
+                          />
                         ))}
                       </div>
                     ) : (

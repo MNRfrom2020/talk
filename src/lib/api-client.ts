@@ -404,7 +404,15 @@ export const apiClient = {
       (artist) => !excludeArtists.includes(artist.trim()),
     );
 
-    return { categories, artists };
+    return {
+      categories,
+      artists,
+      // Raw rows alongside the filtered name lists so catalogue screens can
+      // show artwork and podcast counts without a second request. The name
+      // lists above stay authoritative for which entries are displayed.
+      categoryRows,
+      artistRows,
+    };
   },
 
   // ═══════════════════════════════════════════════════════

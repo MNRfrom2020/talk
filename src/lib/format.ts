@@ -92,6 +92,14 @@ export const formatDateTime = (timestamp: number | null): string => {
   });
 };
 
-export function formatPodcastCount(count: number): string {
+/**
+ * "1 podcast" / "12 podcasts". Returns an empty string for anything that is
+ * not a real positive count so callers can simply omit the line instead of
+ * rendering "0 podcasts" or "null podcasts".
+ */
+export function formatPodcastCount(count?: number | null): string {
+  if (typeof count !== "number" || !Number.isFinite(count) || count <= 0) {
+    return "";
+  }
   return `${count} ${count === 1 ? "podcast" : "podcasts"}`;
 }

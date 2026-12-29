@@ -24,7 +24,8 @@ export type Platform = {
   description: string;
   image_url: string | null;
   podcast_count: number;
-  
+  podcasts: Podcast[];
+};
 
 export type PlatformArtist = {
   uuid: string;
@@ -33,9 +34,6 @@ export type PlatformArtist = {
   image_url: string | null;
   podcast_count: number;
   created_at?: string;
-};
-
-podcasts: Podcast[];
 };
 
 export type Playlist = {
