@@ -5,7 +5,12 @@
  * server; user data lives locally (IndexedDB) plus the Google Drive backup.
  */
 
-import type { Platform } from "./types";
+import type {
+  Platform,
+  PlatformArtist,
+  PlatformCategory,
+  PlatformPlaylist,
+} from "./types";
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -181,6 +186,16 @@ function mapPlaylistRow(row: any, isPredefined = true) {
       : [];
   const coverArt = row.coverArt ?? row.cover_art ?? null;
   const createdAt = row.createdAt ?? row.created_at ?? "";
+  const podcasts = Array.isArray(row.podcasts)
+    ? row.podcasts.map(mapPodcastRow)
+    : [];
+  // Prefer the count the API computed; fall back to the embedded rows.
+  const audioCount =
+    typeof row.audioCount === "number" && Number.isFinite(row.audioCount)
+      ? row.audioCount
+      : typeof row.audio_count === "number" && Number.isFinite(row.audio_count)
+        ? row.audio_count
+        : podcastIds.length;
 
   return {
     id: String(row.id ?? ""),
@@ -188,13 +203,15 @@ function mapPlaylistRow(row: any, isPredefined = true) {
     description: row.description ?? null,
     cover_art: coverArt,
     coverArt,
+    cover: coverArt,
     created_at: createdAt,
     createdAt,
     podcast_ids: podcastIds,
     podcastIds,
     is_predefined: isPredefined,
     isPredefined,
-    audioCount: podcastIds.length,
+    audioCount,
+    podcasts,
   };
 }
 
@@ -207,6 +224,20 @@ function mapTaxonomyRow(row: any) {
   };
 }
 
+/**
+ * Platform sub-resources embed a `podcast_count` scoped to that platform, so
+ * the rows keep it. General catalogue lists drop it (their mapper predates it).
+ */
+function mapTaxonomyWithCount(row: any) {
+  return {
+    ...mapTaxonomyRow(row),
+    podcast_count:
+      typeof row?.podcast_count === "number" && Number.isFinite(row.podcast_count)
+        ? row.podcast_count
+        : 0,
+  };
+}
+
 function mapPlatformRow(row: any): Platform {
   const podcasts = Array.isArray(row?.podcasts)
     ? row.podcasts.map(mapPodcastRow)
@@ -215,6 +246,11 @@ function mapPlatformRow(row: any): Platform {
     typeof row?.podcast_count === "number"
       ? row.podcast_count
       : podcasts.length;
+  const playlistCount =
+    typeof row?.playlist_count === "number" &&
+    Number.isFinite(row.playlist_count)
+      ? row.playlist_count
+      : null;
 
   return {
     uuid: String(row?.uuid ?? ""),
@@ -222,6 +258,7 @@ function mapPlatformRow(row: any): Platform {
     description: row?.description ?? "",
     image_url: row?.image_url ?? null,
     podcast_count: podcastCount,
+    playlist_count: playlistCount,
     podcasts,
   };
 }
@@ -482,7 +519,77 @@ export const apiClient = {
     const data = await publicApiGet<any>(
       `/api/public/platforms/${encodeURIComponent(id)}/artists`
     )
-    return listItems(data, "items").map(mapTaxonomyRow)
+    return listItems(data, "artists").map(mapTaxonomyWithCount)
+  },
+
+  /** Categories holding at least one of this platform's audios. */
+  async getPlatformCategories(
+    platformName: string,
+  ): Promise<PlatformCategory[]> {
+    const id = platformName.trim();
+    const data = await publicApiGet<any>(
+      `/api/public/platforms/${encodeURIComponent(id)}/categories`,
+    );
+    return listItems(data, "categories").map(mapTaxonomyWithCount);
+  },
+
+  /** Audios of one platform, newest first, one page at a time. */
+  async getPlatformPodcasts(
+    platformName: string,
+    options: { page?: number; limit?: number; offset?: number } = {},
+  ): Promise<{ podcasts: ReturnType<typeof mapPodcastRow>[]; totalPages: number }> {
+    const id = platformName.trim();
+    const limit = Math.max(1, Math.floor(Number(options.limit) || 18));
+    const page = Math.max(1, Math.floor(Number(options.page) || 1));
+    // An explicit offset wins so callers that append pages of differing sizes
+    // (the home row loads 12 then 10) can page off the list they actually hold.
+    const explicitOffset = options.offset;
+    const offset =
+      explicitOffset !== undefined &&
+      Number.isFinite(explicitOffset) &&
+      explicitOffset >= 0
+        ? Math.floor(explicitOffset)
+        : (page - 1) * limit;
+    const data = await publicApiGet<any>(
+      `/api/public/platforms/${encodeURIComponent(id)}/podcasts`,
+      { limit, offset },
+    );
+    const podcasts = listItems(data, "podcasts").map(mapPodcastRow);
+    const count = listCount(data, podcasts.length);
+    return { podcasts, totalPages: Math.max(1, Math.ceil(count / limit)) };
+  },
+
+  /**
+   * Playlists related to a platform, one page at a time.
+   * `mode=exclusive` (default) keeps playlists built only from this platform's
+   * audios; `mode=any` keeps playlists containing at least one of them.
+   */
+  async getPlatformPlaylists(
+    platformName: string,
+    options: {
+      mode?: "exclusive" | "any";
+      page?: number;
+      limit?: number;
+      include_items?: boolean;
+    } = {},
+  ): Promise<{ playlists: PlatformPlaylist[]; totalPages: number }> {
+    const id = platformName.trim();
+    const limit = Math.max(1, Math.floor(Number(options.limit) || 18));
+    const page = Math.max(1, Math.floor(Number(options.page) || 1));
+    const data = await publicApiGet<any>(
+      `/api/public/platforms/${encodeURIComponent(id)}/playlists`,
+      {
+        mode: options.mode === "any" ? "any" : "exclusive",
+        limit,
+        offset: (page - 1) * limit,
+        ...(options.include_items === false ? { include_items: "false" } : {}),
+      },
+    );
+    const playlists: PlatformPlaylist[] = listItems(data, "playlists").map(
+      (row: any) => mapPlaylistRow(row, true),
+    );
+    const count = listCount(data, playlists.length);
+    return { playlists, totalPages: Math.max(1, Math.ceil(count / limit)) };
   },
 async _platformsGet(params: Record<string, any>) {
     const id = String(params.uuid ?? params.id ?? "");

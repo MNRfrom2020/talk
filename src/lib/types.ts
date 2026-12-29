@@ -24,10 +24,31 @@ export type Platform = {
   description: string;
   image_url: string | null;
   podcast_count: number;
+  /** Playlists holding at least one audio from this platform. */
+  playlist_count?: number | null;
   podcasts: Podcast[];
 };
 
 export type PlatformArtist = {
+  uuid: string;
+  name: string;
+  description: string;
+  image_url: string | null;
+  podcast_count: number;
+  created_at?: string;
+};
+
+/**
+ * Playlist as served by the platform sub-resource endpoints — the same shape
+ * as `Playlist`, just surfaced under its own name for the platform tabs.
+ */
+export type PlatformPlaylist = Playlist;
+
+/**
+ * Category as served by the platform sub-resource endpoints. `podcast_count`
+ * counts only the audios that belong to that platform.
+ */
+export type PlatformCategory = {
   uuid: string;
   name: string;
   description: string;

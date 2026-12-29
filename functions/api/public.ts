@@ -49,6 +49,54 @@ function addParam(values: unknown[], value: unknown): string {
   return `$${values.length}`
 }
 
+function numericCount(value: unknown): number {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return Math.max(0, Math.floor(value))
+  }
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value)
+    if (Number.isFinite(parsed)) return Math.max(0, Math.floor(parsed))
+  }
+  return 0
+}
+
+/**
+ * Playlists holding at least one audio from each of the given platforms.
+ *
+ * Both date filters are spelled out in full so a future platform or playlist
+ * never counts as owning anything.
+ */
+async function fetchPlatformPlaylistCounts(
+  db: Queryable,
+  platformIds: string[]
+): Promise<Map<string, number>> {
+  const counts = new Map<string, number>()
+  if (platformIds.length === 0) return counts
+
+  const result = await db.query<Row>(
+    `
+      SELECT
+        pp.platform_id::text AS platform_id,
+        count(DISTINCT api.playlist_id)::int AS playlist_count
+      FROM podcast_platforms pp
+      JOIN platforms pf ON pf.uuid = pp.platform_id
+      JOIN admin_playlist_items api ON api.podcast_id = pp.podcast_id
+      JOIN playlists pl ON pl.id = api.playlist_id
+      WHERE pp.platform_id = ANY($1::uuid[])
+        AND pf.created_at <= now()
+        AND pl.created_at <= now()
+      GROUP BY pp.platform_id
+    `,
+    [platformIds]
+  )
+  for (const row of result.rows) {
+    const key = String(row.platform_id ?? "")
+    if (!key) continue
+    counts.set(key, numericCount(row.playlist_count))
+  }
+  return counts
+}
+
 function publicJsonResponse(
   request: Request,
   appOrigin: string,
@@ -545,9 +593,18 @@ export async function listPublicPlatforms(
     }
   }
 
-  const items = rows.map((row) =>
-    mapPublicTaxonomy(row, podcastsByPlatform.get(String(row.uuid ?? "")) ?? [])
-  )
+  const playlistCounts = await fetchPlatformPlaylistCounts(db, platformIds)
+
+  const items = rows.map((row) => {
+    const base = mapPublicTaxonomy(
+      row,
+      podcastsByPlatform.get(String(row.uuid ?? "")) ?? []
+    )
+    return {
+      ...base,
+      playlist_count: playlistCounts.get(String(row.uuid ?? "")) ?? 0,
+    }
+  })
 
   let count = items.length
   if (pagination.paginated) {
@@ -594,7 +651,9 @@ export async function getPublicPlatform(
     `,
     [uuid]
   )
-  return mapPublicTaxonomy(row, podcastResult.rows.map(mapPublicPodcast))
+  const playlistCounts = await fetchPlatformPlaylistCounts(db, [uuid])
+  const base = mapPublicTaxonomy(row, podcastResult.rows.map(mapPublicPodcast))
+  return { ...base, playlist_count: playlistCounts.get(uuid) ?? 0 }
 }
 
 export async function listPublicPlaylists(
@@ -783,9 +842,282 @@ export async function listPublicPlatformArtists(
 }
 
 
+/**
+ * Audios linked to a platform, newest first, paginated.
+ */
+export async function listPublicPlatformPodcasts(
+  db: Queryable,
+  platformId: string,
+  url: URL
+): Promise<PublicListResult<PublicPodcast>> {
+  const pagination = parsePagination(url, PUBLIC_DEFAULT_LIMIT, PUBLIC_MAX_LIMIT)
+
+  const rowsResult = await db.query<Row>(
+    `
+      SELECT ${PODCAST_SELECT_COLUMNS}
+      FROM podcast_platforms pp
+      JOIN podcasts p ON p.id = pp.podcast_id
+      JOIN platforms pf ON pf.uuid = pp.platform_id
+      WHERE pp.platform_id = $1::uuid
+        AND p.created_at <= now()
+        AND pf.created_at <= now()
+      ORDER BY p.created_at DESC, p.id DESC
+      LIMIT $2 OFFSET $3
+    `,
+    [platformId, pagination.limit, pagination.offset]
+  )
+  const items = rowsResult.rows.map(mapPublicPodcast)
+
+  let count = items.length
+  if (pagination.paginated) {
+    const countResult = await db.query<Row>(
+      `
+        SELECT count(*)::int AS count
+        FROM podcast_platforms pp
+        JOIN podcasts p ON p.id = pp.podcast_id
+        JOIN platforms pf ON pf.uuid = pp.platform_id
+        WHERE pp.platform_id = $1::uuid
+          AND p.created_at <= now()
+          AND pf.created_at <= now()
+      `,
+      [platformId]
+    )
+    count = resultCount(countResult.rows, items.length)
+  }
+  return { items, count, paginated: pagination.paginated }
+}
+
+/**
+ * Categories holding at least one audio from the platform, with only the
+ * platform's audios embedded so `podcast_count` reflects this platform.
+ */
+export async function listPublicPlatformCategories(
+  db: Queryable,
+  platformId: string
+): Promise<PublicListResult<PublicTaxonomy>> {
+  const result = await db.query<Row>(
+    `SELECT
+      c.uuid::text AS uuid,
+      c.name,
+      c.description,
+      c.image_url,
+      c.created_at
+    FROM categories c
+    JOIN podcast_categories pc ON pc.category_uuid = c.uuid
+    JOIN podcasts p ON p.id = pc.podcast_id
+    WHERE c.created_at <= now()
+      AND p.created_at <= now()
+      AND EXISTS (
+        SELECT 1
+        FROM podcast_platforms pp
+        WHERE pp.podcast_id = p.id
+          AND pp.platform_id = $1::uuid
+      )
+    GROUP BY c.uuid, c.name, c.description, c.image_url, c.created_at
+    ORDER BY c.name ASC, c.uuid ASC
+    `,
+    [platformId]
+  )
+  const rows = result.rows
+  const podcastsByCategory = new Map<string, PublicPodcast[]>()
+  const categoryIds = rows
+    .map((row) =>
+      typeof row.uuid === "string" ? row.uuid : String(row.uuid ?? "")
+    )
+    .filter(Boolean)
+
+  if (categoryIds.length > 0) {
+    const podcastResult = await db.query<Row>(
+      `SELECT
+        pc.category_uuid::text AS relation_uuid,
+        pc.category_uuid::text AS category_uuid,
+        ${PODCAST_SELECT_COLUMNS}
+      FROM podcast_categories pc
+      JOIN podcasts p ON p.id = pc.podcast_id
+      JOIN categories c ON c.uuid = pc.category_uuid
+      WHERE pc.category_uuid = ANY($1::uuid[])
+        AND p.created_at <= now()
+        AND c.created_at <= now()
+        AND EXISTS (
+          SELECT 1
+          FROM podcast_platforms pp
+          WHERE pp.podcast_id = p.id
+            AND pp.platform_id = $2::uuid
+        )
+      ORDER BY p.created_at DESC, p.id DESC
+      `,
+      [categoryIds, platformId]
+    )
+    for (const row of podcastResult.rows) {
+      const key = String(row.relation_uuid ?? row.category_uuid ?? "")
+      if (!key) continue
+      const list = podcastsByCategory.get(key)
+      const podcast = mapPublicPodcast(row)
+      if (list) {
+        list.push(podcast)
+      } else {
+        podcastsByCategory.set(key, [podcast])
+      }
+    }
+  }
+
+  const items = rows.map((row) =>
+    mapPublicTaxonomy(row, podcastsByCategory.get(String(row.uuid ?? "")) ?? [])
+  )
+  return { items, count: items.length, paginated: false }
+}
+
+/**
+ * Playlists related to a platform.
+ *
+ * `mode=any` keeps playlists with at least one audio from the platform; the
+ * default (and `mode=exclusive`) keeps only playlists whose every audio comes
+ * from it. Playlists with no audio at all are dropped either way, and
+ * `include_items=false` skips embedding the playlist's audios.
+ */
+export async function listPublicPlatformPlaylists(
+  db: Queryable,
+  platformId: string,
+  url: URL
+): Promise<PublicListResult<PublicPlaylist>> {
+  const pagination = parsePagination(url, PUBLIC_DEFAULT_LIMIT, PUBLIC_MAX_LIMIT)
+  const exclusive = parseStringParam(url, "mode") !== "any"
+  const includeItems = parseStringParam(url, "include_items") !== "false"
+
+  const platformClause = exclusive
+    ? `
+        AND NOT EXISTS (
+          SELECT 1
+          FROM admin_playlist_items api_other
+          JOIN podcasts p_other ON p_other.id = api_other.podcast_id
+          WHERE api_other.playlist_id = pl.id
+            AND p_other.created_at <= now()
+            AND NOT EXISTS (
+              SELECT 1
+              FROM podcast_platforms pp_other
+              WHERE pp_other.podcast_id = api_other.podcast_id
+                AND pp_other.platform_id = $1::uuid
+            )
+        )`
+    : `
+        AND EXISTS (
+          SELECT 1
+          FROM podcast_platforms pp
+          WHERE pp.podcast_id = api.podcast_id
+            AND pp.platform_id = $1::uuid
+        )`
+
+  const baseQuery = `
+      SELECT
+        pl.id::text AS id,
+        pl.name,
+        pl.description,
+        pl.cover_art,
+        pl.created_at,
+        count(DISTINCT api.podcast_id)::int AS audio_count
+      FROM playlists pl
+      JOIN admin_playlist_items api ON api.playlist_id = pl.id
+      JOIN podcasts p ON p.id = api.podcast_id
+      WHERE pl.created_at <= now()
+        AND p.created_at <= now()${platformClause}
+      GROUP BY pl.id, pl.name, pl.description, pl.cover_art, pl.created_at
+      HAVING count(DISTINCT api.podcast_id) > 0`
+
+  const rowsResult = await db.query<Row>(
+    `${baseQuery}
+      ORDER BY pl.created_at DESC, pl.id DESC
+      LIMIT $2 OFFSET $3`,
+    [platformId, pagination.limit, pagination.offset]
+  )
+  const rows = rowsResult.rows
+
+  let count = rows.length
+  if (pagination.paginated) {
+    const countResult = await db.query<Row>(
+      `SELECT count(*)::int AS count FROM (${baseQuery}) AS platform_playlists`,
+      [platformId]
+    )
+    count = resultCount(countResult.rows, rows.length)
+  }
+
+  const podcastsByPlaylist = new Map<string, PublicPodcast[]>()
+  if (includeItems) {
+    const playlistIds = rows
+      .map((row) => (typeof row.id === "string" ? row.id : String(row.id ?? "")))
+      .filter(Boolean)
+
+    if (playlistIds.length > 0) {
+      const itemResult = await db.query<Row>(
+        `
+          SELECT
+            api.playlist_id::text AS relation_uuid,
+            api.playlist_id::text AS playlist_id,
+            api.sort_order,
+            ${PODCAST_SELECT_COLUMNS}
+          FROM admin_playlist_items api
+          JOIN playlists pl ON pl.id = api.playlist_id
+          JOIN podcasts p ON p.id = api.podcast_id
+          WHERE api.playlist_id = ANY($1::uuid[])
+            AND pl.created_at <= now()
+            AND p.created_at <= now()
+          ORDER BY api.playlist_id ASC, api.sort_order ASC, api.id ASC
+        `,
+        [playlistIds]
+      )
+      for (const row of itemResult.rows) {
+        const key = String(row.relation_uuid ?? row.playlist_id ?? "")
+        if (!key) continue
+        const list = podcastsByPlaylist.get(key)
+        const podcast = mapPublicPodcast(row)
+        if (list) {
+          list.push(podcast)
+        } else {
+          podcastsByPlaylist.set(key, [podcast])
+        }
+      }
+    }
+  }
+
+  const items = rows.map((row) =>
+    mapPublicPlaylist(row, podcastsByPlaylist.get(String(row.id ?? "")) ?? [])
+  )
+  return { items, count, paginated: pagination.paginated }
+}
+
+const PLATFORM_SUBRESOURCES = new Set([
+  "artists",
+  "podcasts",
+  "categories",
+  "playlists",
+])
+
+/**
+ * Resolve a platform sub-resource identifier — either a uuid or a platform
+ * name — to a uuid, but only while the platform itself is public. Returns
+ * null when nothing matches so the caller can answer 404.
+ */
+async function resolvePlatformId(
+  db: Queryable,
+  id: string
+): Promise<string | null> {
+  if (isUuid(id)) {
+    const result = await db.query<Row>(
+      "SELECT uuid::text AS uuid FROM platforms pf WHERE pf.uuid = $1::uuid AND pf.created_at <= now() LIMIT 1",
+      [id]
+    )
+    return result.rows[0] ? id : null
+  }
+  const result = await db.query<Row>(
+    "SELECT uuid::text AS uuid FROM platforms pf WHERE lower(pf.name) = lower($1) AND pf.created_at <= now() ORDER BY pf.created_at ASC, pf.uuid ASC LIMIT 1",
+    [id]
+  )
+  return result.rows[0] ? String(result.rows[0].uuid) : null
+}
+
 function validatePublicPath(segments: string[]): {
   resource: "podcasts" | "artists" | "categories" | "platforms" | "playlists"
   id: string | null
+  sub: string | null
 } {
   const resource = segments[2]
   if (
@@ -797,11 +1129,21 @@ function validatePublicPath(segments: string[]): {
   ) {
     throw new ApiError(404, "not_found")
   }
-  if (segments.length === 3) return { resource, id: null }
+  if (segments.length === 3) return { resource, id: null, sub: null }
   if (segments.length === 4) {
     const id = segments[3]
     if (!isUuid(id)) throw new ApiError(400, "invalid_id")
-    return { resource, id }
+    return { resource, id, sub: null }
+  }
+  // Only platforms expose sub-resources: /api/public/platforms/:id/{sub}.
+  // The id may be the platform uuid or its (URL-encoded) name, so callers
+  // that only hold a name don't need a lookup round-trip first.
+  if (segments.length === 5 && resource === "platforms") {
+    const id = segments[3]
+    if (id === "") throw new ApiError(404, "not_found")
+    const sub = segments[4]
+    if (!PLATFORM_SUBRESOURCES.has(sub)) throw new ApiError(404, "not_found")
+    return { resource, id, sub }
   }
   throw new ApiError(404, "not_found")
 }
@@ -817,7 +1159,7 @@ export async function handlePublicRequest(
     if (segments[0] !== "api" || segments[1] !== "public") {
       throw new ApiError(404, "not_found")
     }
-    const { resource, id } = validatePublicPath(segments)
+    const { resource, id, sub } = validatePublicPath(segments)
     if (request.method !== "GET") {
       return methodNotAllowed(request, appOrigin, "GET, OPTIONS")
     }
@@ -873,6 +1215,45 @@ export async function handlePublicRequest(
           await listPublicPlatforms(db, url)
         )
       }
+
+      if (sub !== null) {
+        // Sub-resources 404 when the platform itself does not exist (or is
+        // not public yet), instead of silently returning an empty list.
+        const platformId = await resolvePlatformId(db, id)
+        if (!platformId) throw new ApiError(404, "not_found")
+
+        if (sub === "artists") {
+          return listResponse(
+            request,
+            appOrigin,
+            "artists",
+            await listPublicPlatformArtists(db, platformId)
+          )
+        }
+        if (sub === "podcasts") {
+          return listResponse(
+            request,
+            appOrigin,
+            "podcasts",
+            await listPublicPlatformPodcasts(db, platformId, url)
+          )
+        }
+        if (sub === "categories") {
+          return listResponse(
+            request,
+            appOrigin,
+            "categories",
+            await listPublicPlatformCategories(db, platformId)
+          )
+        }
+        return listResponse(
+          request,
+          appOrigin,
+          "playlists",
+          await listPublicPlatformPlaylists(db, platformId, url)
+        )
+      }
+
       const platform = await getPublicPlatform(db, id)
       if (!platform) throw new ApiError(404, "not_found")
       return publicJsonResponse(request, appOrigin, platform, 200)

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link, useLocation } from "react-router-dom";
-import { LayoutGrid } from "lucide-react";
+import { Link } from "react-router-dom";
+import { LayoutGrid, Mic } from "lucide-react";
 import { apiClient } from "@/lib/api-client";
 import type {
+  PlatformArtist,
   PlatformCategory,
   PlatformPlaylist,
   Podcast,
@@ -14,12 +15,19 @@ import PodcastRow, {
   ROW_ITEM,
 } from "@/components/podcasts/PodcastRow";
 import HorizontalSectionSkeleton from "@/components/skeletons/HorizontalSectionSkeleton";
-import PodcastCardSkeleton from "@/components/skeletons/PodcastCardSkeleton";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
 import { useInfiniteScroll } from "@/hooks/use-infinite-scroll";
 
+/** How many playlists one scroll step appends. */
 const PLAYLISTS_PER_PAGE = 5;
+/**
+ * Matches the home page row (CategorySection's ROW_FIRST_PAGE / ROW_PAGE):
+ * a screen and a half first so the first swipe lands on cards, then
+ * half-screens as the listener drags toward the end.
+ */
+const RECENT_FIRST_PAGE = 12;
+const RECENT_PAGE = 10;
 
 interface HomeTabProps {
   platformName: string;
@@ -45,102 +53,214 @@ function SectionError({
   );
 }
 
+/** One skeleton row of playlist cards — never renders itself. */
 function PlaylistRowSkeleton({ compact = false }: { compact?: boolean }) {
+  const cards = compact ? 4 : 6;
   return (
     <section aria-hidden="true" className="space-y-4">
-      <PlaylistRowSkeleton compact />
-      <PlaylistRowSkeleton compact />
+      <Skeleton className="h-6 w-48 rounded-md" />
+      <div className="flex gap-4 sm:gap-6">
+        {Array.from({ length: cards }).map((_, index) => (
+          <Skeleton key={index} className="h-44 w-32 shrink-0 rounded-md" />
+        ))}
+      </div>
     </section>
   );
 }
 
 function HomeTab({ platformName }: HomeTabProps) {
-  const [active, setActive] = useState(true);
-  const [recentLoading, setRecentLoading] = useState(false);
+  const [recentPodcasts, setRecentPodcasts] = useState<Podcast[]>([]);
+  const [recentLoading, setRecentLoading] = useState(true);
   const [recentError, setRecentError] = useState(false);
-  const [recentPodcasts, setRecentPodcasts] = useState([]);
-  const [categoriesLoading, setCategoriesLoading] = useState(false);
+  /** False once a page comes back short — the row has reached the end. */
+  const [recentHasMore, setRecentHasMore] = useState(true);
+  const [recentLoadingMore, setRecentLoadingMore] = useState(false);
+  /** A failed append; the loaded cards stay and an inline Retry appears. */
+  const [recentMoreError, setRecentMoreError] = useState(false);
+
+  const [categories, setCategories] = useState<PlatformCategory[]>([]);
+  const [categoriesLoading, setCategoriesLoading] = useState(true);
   const [categoriesError, setCategoriesError] = useState(false);
-  const [categories, setCategories] = useState([]);
-  const [artistsLoading, setArtistsLoading] = useState(false);
+
+  const [artists, setArtists] = useState<PlatformArtist[]>([]);
+  const [artistsLoading, setArtistsLoading] = useState(true);
   const [artistsError, setArtistsError] = useState(false);
-  const [artists, setArtists] = useState([]);
-  const [playlistsLoading, setPlaylistsLoading] = useState(false);
-  const [playlistsError, setPlaylistsError] = useState(false);
-  const [playlists, setPlaylists] = useState([]);
+
+  const [playlists, setPlaylists] = useState<PlatformPlaylist[]>([]);
+  /** The next playlist page to request; 1 is loaded on mount. */
   const [playlistPage, setPlaylistPage] = useState(1);
   const [playlistTotalPages, setPlaylistTotalPages] = useState(1);
+  const [playlistsLoading, setPlaylistsLoading] = useState(true);
+  const [playlistsLoadingMore, setPlaylistsLoadingMore] = useState(false);
+  const [playlistsError, setPlaylistsError] = useState(false);
+  const [playlistsMoreError, setPlaylistsMoreError] = useState(false);
+  const loadMoreRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    // Fetch categories
-    const loadCategories = async () => {
-      setCategoriesLoading(true);
-      try {
-        const data = await apiClient.get(`/platforms/${platformName}/categories`);
-        setCategories(data.categories || []);
-      } catch (err) {
-        setCategoriesError(true);
-      } finally {
-        setCategoriesLoading(false);
-      }
-    };
-
-    // Fetch artists
-    const loadArtists = async () => {
-      setArtistsLoading(true);
-      try {
-        const data = await apiClient.get(`/platforms/${platformName}/artists`);
-        setArtists(data.artists || []);
-      } catch (err) {
-        setArtistsError(true);
-      } finally {
-        setArtistsLoading(false);
-      }
-    };
-
-    // Fetch playlists
-    const loadPlaylists = async () => {
-      setPlaylistsLoading(true);
-      try {
-        const data = await apiClient.get(`/platforms/${platformName}/playlists?page=1`);
-        setPlaylists(data.playlists || []);
-        setPlaylistTotalPages(data.totalPages || 1);
-      } catch (err) {
-        setPlaylistsError(true);
-      } finally {
-        setPlaylistsLoading(false);
-      }
-    };
-
-    loadCategories();
-    loadArtists();
-    loadPlaylists();
+  const loadRecent = useCallback(async () => {
+    setRecentLoading(true);
+    setRecentError(false);
+    setRecentMoreError(false);
+    try {
+      const result = await apiClient.getPlatformPodcasts(platformName, {
+        page: 1,
+        limit: RECENT_FIRST_PAGE,
+      });
+      setRecentPodcasts(result.podcasts);
+      setRecentHasMore(result.podcasts.length >= RECENT_FIRST_PAGE);
+    } catch {
+      setRecentPodcasts([]);
+      setRecentError(true);
+    } finally {
+      setRecentLoading(false);
+    }
   }, [platformName]);
 
-  const handleRetryCategories = () => {
+  /**
+   * Appends the next batch to the row. Mirrors the home page's CategorySection:
+   * an absolute offset into the list it holds (so a 12-then-10 sequence never
+   * re-requests a window), a short page meaning "nothing left", and a failure
+   * that keeps every loaded card on screen.
+   */
+  const loadMoreRecent = useCallback(async () => {
+    // One request at a time; PodcastRow also detaches its observer while
+    // `loading` is true, so a fast drag cannot queue a second fetch.
+    if (recentLoading || recentLoadingMore) return;
+    // The end is reached unless an error is waiting for its manual retry.
+    if (!recentHasMore && !recentMoreError) return;
+    setRecentLoadingMore(true);
+    setRecentMoreError(false);
+    try {
+      const result = await apiClient.getPlatformPodcasts(platformName, {
+        offset: recentPodcasts.length,
+        limit: RECENT_PAGE,
+      });
+      setRecentPodcasts((prev) => {
+        // New audios can shift the ordering between requests, so a window may
+        // hand back something already on screen.
+        const seen = new Set(prev.map((podcast) => podcast.id));
+        return [...prev, ...result.podcasts.filter((podcast) => !seen.has(podcast.id))];
+      });
+      setRecentHasMore(result.podcasts.length >= RECENT_PAGE);
+    } catch {
+      setRecentMoreError(true);
+      // Stops the row's observer too, so a failing endpoint is hit once per
+      // Retry tap rather than on every scroll frame.
+      setRecentHasMore(false);
+    } finally {
+      setRecentLoadingMore(false);
+    }
+  }, [platformName, recentLoading, recentLoadingMore, recentHasMore, recentMoreError, recentPodcasts]);
+
+  const loadCategories = useCallback(async () => {
+    setCategoriesLoading(true);
     setCategoriesError(false);
-    loadCategories();
-  };
+    try {
+      setCategories(await apiClient.getPlatformCategories(platformName));
+    } catch {
+      setCategories([]);
+      setCategoriesError(true);
+    } finally {
+      setCategoriesLoading(false);
+    }
+  }, [platformName]);
 
-  const handleRetryArtists = () => {
+  const loadArtists = useCallback(async () => {
+    setArtistsLoading(true);
     setArtistsError(false);
-    loadArtists();
-  };
+    try {
+      setArtists(await apiClient.getPlatformArtists(platformName));
+    } catch {
+      setArtists([]);
+      setArtistsError(true);
+    } finally {
+      setArtistsLoading(false);
+    }
+  }, [platformName]);
 
-  const handleRetryPlaylists = () => {
-    setPlaylistsError(false);
-    loadPlaylists();
-  };
-
-  useInfiniteScroll(
-    undefined,
-    () => {
-      if (playlistsLoading || playlistsError) return;
-      setPlaylistPage((current) => current + 1);
+  /**
+   * `append` adds the next page to the row; otherwise it replaces it. Both
+   * branches own their loading and error flags so a failed "load more" never
+   * hides the playlists that are already on screen.
+   */
+  const loadPlaylists = useCallback(
+    async (page: number, append: boolean) => {
+      if (append) {
+        setPlaylistsLoadingMore(true);
+        setPlaylistsMoreError(false);
+      } else {
+        setPlaylistsLoading(true);
+        setPlaylistsError(false);
+      }
+      try {
+        const result = await apiClient.getPlatformPlaylists(platformName, {
+          mode: "any",
+          page,
+          limit: PLAYLISTS_PER_PAGE,
+          include_items: true,
+        });
+        setPlaylists((current) =>
+          append ? [...current, ...result.playlists] : result.playlists,
+        );
+        setPlaylistTotalPages(result.totalPages);
+        setPlaylistPage(page + 1);
+      } catch {
+        if (append) {
+          setPlaylistsMoreError(true);
+        } else {
+          setPlaylistsError(true);
+        }
+      } finally {
+        if (append) {
+          setPlaylistsLoadingMore(false);
+        } else {
+          setPlaylistsLoading(false);
+        }
+      }
     },
-    playlists.length < playlistTotalPages &&
+    [platformName],
+  );
+
+  // Loaders live at component scope, so the retry buttons can call them
+  // directly instead of reaching into an effect's closure.
+  useEffect(() => {
+    void loadRecent();
+    void loadCategories();
+    void loadArtists();
+  }, [loadRecent, loadCategories, loadArtists]);
+
+  useEffect(() => {
+    void loadPlaylists(1, false);
+  }, [loadPlaylists]);
+
+  const hasMorePlaylists = playlistPage <= playlistTotalPages;
+
+  const handleLoadMorePlaylists = useCallback(() => {
+    if (playlistsLoading || playlistsLoadingMore) return;
+    if (playlistsError || playlistsMoreError) return;
+    if (playlistPage > playlistTotalPages) return;
+    void loadPlaylists(playlistPage, true);
+  }, [
+    loadPlaylists,
+    playlistsLoading,
+    playlistsLoadingMore,
+    playlistsError,
+    playlistsMoreError,
+    playlistPage,
+    playlistTotalPages,
+  ]);
+
+  // The sentinel sits under the last playlist row; reaching it asks for the
+  // next five. Disabled once every page has landed or a fetch is in flight,
+  // so one pass can only ever queue a single request.
+  useInfiniteScroll(
+    loadMoreRef,
+    handleLoadMorePlaylists,
+    hasMorePlaylists &&
+      playlists.length > 0 &&
       !playlistsLoading &&
-      !playlistsError,
+      !playlistsLoadingMore &&
+      !playlistsError &&
+      !playlistsMoreError,
   );
 
   return (
@@ -150,42 +270,47 @@ function HomeTab({ platformName }: HomeTabProps) {
           <HorizontalSectionSkeleton
             title="Recently Added"
             kind="podcast"
-            count={6}
+            count={RECENT_FIRST_PAGE}
           />
         ) : recentError ? (
           <section className="space-y-4">
             <h2 className={ROW_HEADER_TITLE}>Recently Added</h2>
             <SectionError
               message="Could not load recently added audios."
-              onRetry={handleRetryPlaylists}
+              onRetry={() => void loadRecent()}
             />
           </section>
         ) : recentPodcasts.length > 0 ? (
-          <PodcastRow
-            title="Recently Added"
-            headerAction={
-              <Button asChild variant="ghost" size="sm">
-                <Link
-                  to={{
-                    pathname: location.pathname,
-                    search: `?${recentPodcasts.length > 0 ? "" : ""}`,
-                  }}
+          <>
+            <PodcastRow
+              title="Recently Added"
+              onLoadMore={loadMoreRecent}
+              hasMore={recentHasMore}
+              loading={recentLoadingMore}
+            >
+              {recentPodcasts.map((podcast, index) => (
+                <div key={podcast.id} className={ROW_ITEM}>
+                  <PodcastCard
+                    podcast={podcast}
+                    playlist={recentPodcasts}
+                    priority={index === 0}
+                  />
+                </div>
+              ))}
+            </PodcastRow>
+            {recentMoreError && (
+              <div className="mt-2 flex items-center gap-3 text-sm text-muted-foreground">
+                <span>Could not load more audios.</span>
+                <Button
+                  variant="link"
+                  size="sm"
+                  onClick={() => void loadMoreRecent()}
                 >
-                  View all
-                </Link>
-              </Button>
-            }
-          >
-            {recentPodcasts.map((podcast, index) => (
-              <div key={podcast.id} className={ROW_ITEM}>
-                <PodcastCard
-                  podcast={podcast}
-                  playlist={recentPodcasts}
-                  priority={index === 0}
-                />
+                  Retry
+                </Button>
               </div>
-            ))}
-          </PodcastRow>
+            )}
+          </>
         ) : (
           <section className="space-y-4">
             <h2 className={ROW_HEADER_TITLE}>Recently Added</h2>
@@ -210,7 +335,7 @@ function HomeTab({ platformName }: HomeTabProps) {
             <h2 className={ROW_HEADER_TITLE}>Categories</h2>
             <SectionError
               message="Could not load categories for this platform."
-              onRetry={handleRetryCategories}
+              onRetry={() => void loadCategories()}
             />
           </section>
         ) : categories.length > 0 ? (
@@ -230,22 +355,22 @@ function HomeTab({ platformName }: HomeTabProps) {
         ) : (
           <section className="space-y-4">
             <h2 className={ROW_HEADER_TITLE}>Categories</h2>
-            <p className="text-muted-foreground">No categories found for this platform.</p>
+            <p className="text-muted-foreground">
+              No categories found for this platform.
+            </p>
           </section>
         )}
+      </div>
 
+      <div>
         {artistsLoading ? (
-          <HorizontalSectionSkeleton
-            title="Artists"
-            kind="podcast"
-            count={6}
-          />
+          <HorizontalSectionSkeleton title="Artists" kind="podcast" count={6} />
         ) : artistsError ? (
           <section className="space-y-4">
             <h2 className={ROW_HEADER_TITLE}>Artists</h2>
             <SectionError
               message="Could not load artists for this platform."
-              onRetry={handleRetryArtists}
+              onRetry={() => void loadArtists()}
             />
           </section>
         ) : artists.length > 0 ? (
@@ -265,10 +390,14 @@ function HomeTab({ platformName }: HomeTabProps) {
         ) : (
           <section className="space-y-4">
             <h2 className={ROW_HEADER_TITLE}>Artists</h2>
-            <p className="text-muted-foreground">No artists found for this platform.</p>
+            <p className="text-muted-foreground">
+              No artists found for this platform.
+            </p>
           </section>
         )}
+      </div>
 
+      <div>
         {playlistsLoading ? (
           <div className="space-y-8">
             <PlaylistRowSkeleton />
@@ -279,63 +408,70 @@ function HomeTab({ platformName }: HomeTabProps) {
             <h2 className={ROW_HEADER_TITLE}>Playlists</h2>
             <SectionError
               message="Could not load playlists for this platform."
-              onRetry={handleRetryPlaylists}
+              onRetry={() => void loadPlaylists(1, false)}
             />
           </section>
         ) : playlists.length === 0 ? (
           <section className="space-y-4">
             <h2 className={ROW_HEADER_TITLE}>Playlists</h2>
-            <p className="text-muted-foreground">No playlists found for this platform.</p>
+            <p className="text-muted-foreground">
+              No playlists found for this platform.
+            </p>
           </section>
         ) : (
-          <>{playlists.map((playlist, playlistIndex) => {
-            const playlistPodcasts = playlist.podcasts ?? [];
-            const playlistLink = `/playlists/${encodeURIComponent(playlist.id)}`;
-            const viewLink = (
-              <Button asChild variant="ghost" size="sm">
-                <Link to={playlistLink}>View playlist</Link>
-              </Button>
-            );
+          <>
+            {playlists.map((playlist, playlistIndex) => {
+              const playlistPodcasts = playlist.podcasts ?? [];
+              const playlistLink = `/playlists/${encodeURIComponent(playlist.id)}`;
+              const viewLink = (
+                <Button asChild variant="ghost" size="sm">
+                  <Link to={playlistLink}>View playlist</Link>
+                </Button>
+              );
 
-            return playlistPodcasts.length > 0 ? (
-              <PodcastRow
-                key={playlist.id}
-                title={playlist.name}
-                headerAction={viewLink}
-              >
-                {playlistPodcasts.map((podcast, index) => (
-                  <div key={podcast.id} className={ROW_ITEM}>
-                    <PodcastCard
-                      podcast={podcast}
-                      playlist={playlistPodcasts}
-                      priority={playlistIndex === 0 && index === 0}
-                    />
+              return playlistPodcasts.length > 0 ? (
+                <PodcastRow
+                  key={playlist.id}
+                  title={playlist.name}
+                >
+                  {playlistPodcasts.map((podcast, index) => (
+                    <div key={podcast.id} className={ROW_ITEM}>
+                      <PodcastCard
+                        podcast={podcast}
+                        playlist={playlistPodcasts}
+                        priority={playlistIndex === 0 && index === 0}
+                      />
+                    </div>
+                  ))}
+                </PodcastRow>
+              ) : (
+                <section key={playlist.id} className="space-y-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <h2 className={ROW_HEADER_TITLE}>{playlist.name}</h2>
+                    {viewLink}
                   </div>
-                ))}
-              </PodcastRow>
-            ) : (
-              <section key={playlist.id} className="space-y-3">
-                <div className="flex items-center justify-between gap-3">
-                  <h2 className={ROW_HEADER_TITLE}>{playlist.name}</h2>
-                  {viewLink}
-                </div>
-                <p className="text-sm text-muted-foreground">
-                  This playlist has no audios yet.
-                </p>
-              </section>
-            );
-          })}</>
-        )}
+                  <p className="text-sm text-muted-foreground">
+                    This playlist has no audios yet.
+                  </p>
+                </section>
+              );
+            })}
 
-        {playlistsLoadingMore && <PlaylistRowSkeleton compact />}
-        {playlistsError && playlists.length > 0 && (
-          <SectionError
-            message="Could not load more playlists."
-            onRetry={() => setPlaylistsRetry((count) => count + 1)}
-          />
-        )}
-        {hasMorePlaylists && playlists.length > 0 && (
-          <div ref={undefined} className="h-px w-full" aria-hidden="true" />
+            {playlistsLoadingMore && <PlaylistRowSkeleton compact />}
+            {playlistsMoreError && (
+              <SectionError
+                message="Could not load more playlists."
+                onRetry={() => void loadPlaylists(playlistPage, true)}
+              />
+            )}
+            {hasMorePlaylists && (
+              <div
+                ref={loadMoreRef}
+                className="h-px w-full"
+                aria-hidden="true"
+              />
+            )}
+          </>
         )}
       </div>
     </div>

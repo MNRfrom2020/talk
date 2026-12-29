@@ -89,6 +89,12 @@ export interface PublicTaxonomy {
   image_url: string | null
   created_at: string
   podcast_count: number
+  /**
+   * Platforms only: how many playlists hold at least one audio from this
+   * platform. Undefined for artists and categories, which have no such
+   * relation.
+   */
+  playlist_count?: number
   podcasts: PublicPodcast[]
 }
 
@@ -220,6 +226,15 @@ export function mapPublicPlaylist(
   const coverArt = nullableString(row.cover_art)
   const createdAt = toIsoString(row.created_at)
   const podcastIds = podcasts.map((podcast) => podcast.id)
+  // Prefer the count the query computed — it is the playlist's real audio
+  // total even when the embedded list is truncated or filtered — and only
+  // fall back to the embedded rows when the column was not selected.
+  const audioCount =
+    typeof row.audio_count === "number" && Number.isFinite(row.audio_count)
+      ? Math.max(0, Math.floor(row.audio_count))
+      : typeof row.audioCount === "number" && Number.isFinite(row.audioCount)
+        ? Math.max(0, Math.floor(row.audioCount))
+        : podcastIds.length
 
   return {
     id,
@@ -233,7 +248,7 @@ export function mapPublicPlaylist(
     podcastIds,
     is_predefined: true,
     isPredefined: true,
-    audioCount: podcastIds.length,
+    audioCount,
     podcasts,
   }
 }

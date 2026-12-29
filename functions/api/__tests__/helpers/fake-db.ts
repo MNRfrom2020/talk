@@ -386,6 +386,51 @@ function executeQuery(
     return ok([{ count: state[table].length }], 1)
   }
 
+  // playlist_count for /api/public/platforms (list + detail): distinct
+  // playlists holding at least one audio from the platform. Mirrors the SQL
+  // in fetchPlatformPlaylistCounts — platform and playlist date filters only,
+  // since that query joins no podcasts table.
+  if (
+    sql.includes("FROM podcast_platforms pp") &&
+    sql.includes("count(DISTINCT api.playlist_id)")
+  ) {
+    const requested = new Set(
+      (Array.isArray(values[0]) ? values[0] : [values[0]]).map(String),
+    )
+    const rows: Row[] = []
+    for (const platform of state.platforms) {
+      if (!requested.has(platform.uuid)) continue
+      if (preferPublicFilter(sql, "pf") && !isPast(platform.created_at, nowMs)) {
+        continue
+      }
+      const playlistIds = new Set<string>()
+      for (const link of state.podcastPlatforms) {
+        if (link.platform_id !== platform.uuid) continue
+        for (const item of state.playlistItems) {
+          if (item.podcast_id !== link.podcast_id) continue
+          const playlist = state.playlists.find(
+            (candidate) => candidate.id === item.playlist_id,
+          )
+          if (!playlist) continue
+          if (
+            preferPublicFilter(sql, "pl") &&
+            !isPast(playlist.created_at, nowMs)
+          ) {
+            continue
+          }
+          playlistIds.add(playlist.id)
+        }
+      }
+      if (playlistIds.size > 0) {
+        rows.push({
+          platform_id: platform.uuid,
+          playlist_count: playlistIds.size,
+        })
+      }
+    }
+    return ok(rows)
+  }
+
   if (sql.includes("FROM podcasts p")) {
     const detail = sql.includes("p.id = $1::uuid") && sql.includes("LIMIT 1")
     const candidates = state.podcasts.filter((podcast) => {

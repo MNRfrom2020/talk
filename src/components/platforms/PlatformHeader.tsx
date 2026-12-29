@@ -19,7 +19,13 @@ export default function PlatformHeader({
   const description = platform.description?.trim() ?? "";
   const hasPodcasts = platform.podcasts.length > 0;
   const podcastCount = platform.podcast_count ?? platform.podcasts.length;
-  const playlistCount = platform.playlist_count ?? 0;
+  // Null means the count was not supplied; only render the segment when the
+  // API actually sent a number.
+  const playlistCount =
+    typeof platform.playlist_count === "number" &&
+    Number.isFinite(platform.playlist_count)
+      ? platform.playlist_count
+      : null;
 
   return (
     <div className="mb-8 flex flex-row items-center gap-4 sm:gap-6">
@@ -33,8 +39,13 @@ export default function PlatformHeader({
             {platform.name}
           </h1>
           <p className="order-2 w-full text-sm text-muted-foreground sm:order-3">
-            {countLabel(podcastCount, "podcast", "podcasts")} {" • "}
-            {countLabel(playlistCount, "playlist", "playlists")}
+            {countLabel(podcastCount, "podcast", "podcasts")}
+            {playlistCount !== null ? (
+              <>
+                {" • "}
+                {countLabel(playlistCount, "playlist", "playlists")}
+              </>
+            ) : null}
           </p>
           <Button
             type="button"

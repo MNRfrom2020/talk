@@ -105,15 +105,15 @@ const ArtistsPage = () => {
 
   return (
     <SidebarProvider>
-      <div className="flex h-screen flex-col bg-background">
+      <div className="flex h-screen w-full min-w-0 flex-col bg-background">
         <MobileHeader />
         <div className="flex flex-1 overflow-hidden">
           <AppSidebar />
           <SidebarInset className="flex flex-1 flex-col">
-            <ScrollArea className="h-full">
+            <ScrollArea className="h-full w-full [&_[data-radix-scroll-area-viewport]>div]:!block [&_[data-radix-scroll-area-viewport]>div]:!w-full">
               <main
                 className={cn(
-                  "space-y-8 p-4 sm:p-6 lg:p-8",
+                  "w-full space-y-8 p-4 sm:p-6 lg:p-8",
                   "pb-24 md:pb-8",
                 )}
               >
