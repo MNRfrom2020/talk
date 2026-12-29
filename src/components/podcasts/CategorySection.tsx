@@ -1,11 +1,13 @@
 
 
 import { useState, useEffect, useRef, useCallback } from "react";
+import { Link } from "react-router-dom";
 import type { Podcast } from "@/lib/types";
+import { apiClient } from "@/lib/api-client";
 import { Button } from "@/components/ui/button";
 import PodcastCard from "./PodcastCard";
 import PodcastRow, { ROW_ITEM } from "./PodcastRow";
-import { Loader2 } from "lucide-react";
+import { Loader2, Radio } from "lucide-react";
 import { usePodcast } from "@/context/PodcastContext";
 
 const getItemsPerRow = () => {
@@ -44,7 +46,7 @@ export default function CategorySection({
 }: {
   title: string;
   podcasts?: Podcast[];
-  type?: "category" | "artist" | "recent" | "quran";
+  type?: "category" | "artist" | "platform" | "recent" | "quran";
   name?: string;
   /** The first section on the page; its leading cover is the LCP. */
   isFirstOnPage?: boolean;
@@ -95,24 +97,43 @@ export default function CategorySection({
           ? itemsPerRow
           : itemsPerRow * 4;
     const offset = isInitial ? 0 : podcasts.length;
+    const page = Math.floor(offset / limit) + 1;
 
-    const params: any = { action: "list", limit, offset };
-    if (type === "category" || type === "quran") params.category = name || title;
-    if (type === "artist") params.artist = name || title;
+    let newItems: Podcast[] = [];
+    let totalPages = 1;
 
-    const newItems = await fetchPodcasts(params).catch((err) => {
-      // A failed load must not leave the spinner up forever.
-      console.error(`Could not load "${title}":`, err);
-      return null;
-    });
-    setIsLoading(false);
+    if (type === "platform") {
+      const result = await apiClient
+        .getPlatformPodcasts(title, { limit, offset })
+        .catch((err) => {
+          console.error(`Could not load "${title}":`, err);
+          return null;
+        });
+      if (result === null) {
+        setIsLoading(false);
+        setHasMore(false);
+        return;
+      }
+      newItems = result.podcasts;
+      totalPages = result.totalPages;
+    } else {
+      const params: any = { action: "list", limit, offset };
+      if (type === "category" || type === "quran") params.category = name || title;
+      if (type === "artist") params.artist = name || title;
 
-    if (newItems === null) {
-      // Treat a failure as "no more" rather than pretending the section is
-      // complete, and never append to a list we could not refresh.
-      setHasMore(false);
-      return;
+      const fetched = await fetchPodcasts(params).catch((err) => {
+        console.error(`Could not load "${title}":`, err);
+        return null;
+      });
+      if (fetched === null) {
+        setIsLoading(false);
+        setHasMore(false);
+        return;
+      }
+      newItems = fetched;
     }
+
+    setIsLoading(false);
 
     if (isInitial) {
         setPodcasts(newItems);
@@ -120,7 +141,7 @@ export default function CategorySection({
       setPodcasts(prev => [...prev, ...newItems]);
     }
 
-    setHasMore(newItems.length >= limit);
+    setHasMore(type === "platform" ? totalPages > page : newItems.length >= limit);
   }, [isLoading, hasMore, itemsPerRow, layout, type, name, title, podcasts.length, fetchPodcasts]);
 
   useEffect(() => {
@@ -221,9 +242,21 @@ export default function CategorySection({
   return (
     <section>
       <div className="mb-4 flex items-center justify-between">
-        <h2 className="font-headline text-2xl font-bold tracking-tight">
-          {title}
-        </h2>
+        {type === "platform" ? (
+          <Link
+            to={`/platforms/${encodeURIComponent(title)}`}
+            className="flex items-center gap-2 text-foreground"
+          >
+            <Radio className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <h2 className="font-headline text-2xl font-bold tracking-tight">
+              {title}
+            </h2>
+          </Link>
+        ) : (
+          <h2 className="font-headline text-2xl font-bold tracking-tight">
+            {title}
+          </h2>
+        )}
         {hasMore && !isExpanded ? (
             <Button variant="link" onClick={handleSeeAll}>
               See all

@@ -41,7 +41,10 @@ export default function BottomNavBar() {
         href="/artists"
         label="Artists"
         icon={MicVocal}
-        isActive={pathname.startsWith("/artists")}
+        isActive={
+          pathname.startsWith("/artists") ||
+          pathname.startsWith("/platforms")
+        }
       />
       <NavItem
         href="/library"

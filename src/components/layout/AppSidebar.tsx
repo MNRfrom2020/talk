@@ -130,7 +130,10 @@ export default function AppSidebar() {
             </SidebarMenuItem>
             <SidebarMenuItem>
               <SidebarMenuButton asChild
-                isActive={pathname.startsWith("/artists")}
+                isActive={
+                  pathname.startsWith("/artists") ||
+                  pathname.startsWith("/platforms")
+                }
               ><Link to="/artists">
                 <MicVocal />
                 Artists

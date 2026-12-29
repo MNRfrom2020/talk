@@ -464,7 +464,7 @@ function HomeTab({ kind, name }: HomeTabProps) {
             </p>
           </section>
         ) : (
-          <>
+          <div className="space-y-8">
             {playlists.map((playlist, playlistIndex) => {
               const playlistPodcasts = playlist.podcasts ?? [];
               const playlistLink = `/playlists/${encodeURIComponent(playlist.id)}`;
@@ -516,7 +516,7 @@ function HomeTab({ kind, name }: HomeTabProps) {
                 aria-hidden="true"
               />
             )}
-          </>
+          </div>
         )}
       </div>
     </div>

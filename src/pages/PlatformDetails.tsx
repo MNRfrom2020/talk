@@ -25,7 +25,7 @@ function parseTab(raw: string | null): PlatformTab {
 }
 
 const PlatformDetailsPage = () => {
-  const { isExpanded } = usePlayer();
+  const { isExpanded, play } = usePlayer();
   const { platformName: encodedPlatformName } = useParams();
   const platformName = decodeURIComponent(encodedPlatformName || "");
 
@@ -125,7 +125,7 @@ const PlatformDetailsPage = () => {
                       entity={platform}
                       onPlayAll={() => {
                         if (podcasts.length > 0) {
-                          // play(podcasts[0].id, podcasts, { expand: true });
+                          play(podcasts[0].id, podcasts, { expand: true });
                         }
                       }}
                     />

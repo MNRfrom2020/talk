@@ -1,5 +1,6 @@
 
 import { usePodcast } from "@/context/PodcastContext";
+import { apiClient } from "@/lib/api-client";
 import { cn } from "@/lib/utils";
 import { useMemo, useState, useEffect, useRef, useCallback } from "react";
 import { usePlaylist } from "@/context/PlaylistContext";
@@ -43,7 +44,8 @@ const Loader = () => (
 
 type SectionDefinition =
   | { type: "category"; name: string }
-  | { type: "artist"; name: string };
+  | { type: "artist"; name: string }
+  | { type: "platform"; name: string };
 
 export default function PodcastLibrary({
   showTitle = true,
@@ -70,6 +72,9 @@ export default function PodcastLibrary({
   const sectionLoaderRef = useRef<HTMLDivElement>(null);
   const [isSectionLoading, setIsSectionLoading] = useState(false);
   const [isClient, setIsClient] = useState(false);
+  const [platforms, setPlatforms] = useState<
+    Array<{ uuid: string; name: string; podcast_count?: number | null }>
+  >([]);
 
   useEffect(() => {
     setIsClient(true);
@@ -96,10 +101,32 @@ export default function PodcastLibrary({
 
     const categorySections: SectionDefinition[] = filteredCategories.map(name => ({ type: "category", name }));
     const artistSections: SectionDefinition[] = metadata.artists.map(name => ({ type: "artist", name }));
+    const platformSections: SectionDefinition[] = platforms
+      .filter((p) => (p.podcast_count ?? 0) > 0)
+      .map((p) => ({ type: "platform", name: p.name }));
 
-    const combined = [...categorySections, ...artistSections];
+    const combined = [...categorySections, ...artistSections, ...platformSections];
     setShuffledSections(shuffleArray(combined));
-  }, [metadata]);
+  }, [metadata, platforms]);
+
+  // Fetch the platform list once; a failed call never breaks categories/artists.
+  useEffect(() => {
+    let cancelled = false;
+    apiClient
+      .get("platforms.php", { action: "list" })
+      .then((data) => {
+        if (cancelled) return;
+        const list = Array.isArray(data) ? data : [];
+        setPlatforms(list);
+      })
+      .catch(() => {
+        // Platforms are optional on the homepage — ignore failures gracefully.
+        setPlatforms([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
 
   const displayedSections = useMemo(() => {
