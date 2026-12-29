@@ -7327,6 +7327,7 @@ async function getPublicPlaylist(db, id) {
     `
       SELECT
         pl.id::text AS id,
+
         pl.name,
         pl.description,
         pl.cover_art,

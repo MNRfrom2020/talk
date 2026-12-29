@@ -467,7 +467,16 @@ export const apiClient = {
     return listItems(data, "platforms").map(mapPlatformRow);
   },
 
-  async _platformsGet(params: Record<string, any>) {
+  
+
+  async getPlatformArtists(platformName: string): Promise<PlatformArtist[]> {
+    const id = platformName.trim()
+    const data = await publicApiGet<any>(
+      `/api/public/platforms/${encodeURIComponent(id)}/artists`
+    )
+    return listItems(data, "items").map(mapTaxonomyRow)
+  },
+async _platformsGet(params: Record<string, any>) {
     const id = String(params.uuid ?? params.id ?? "");
     const data = await publicApiGet<any>(
       `/api/public/platforms/${encodeURIComponent(id)}`,

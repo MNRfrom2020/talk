@@ -91,3 +91,7 @@ export const formatDateTime = (timestamp: number | null): string => {
     year: "numeric",
   });
 };
+
+export function formatPodcastCount(count: number): string {
+  return `${count} ${count === 1 ? "podcast" : "podcasts"}`;
+}

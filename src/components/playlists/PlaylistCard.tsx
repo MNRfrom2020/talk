@@ -62,36 +62,48 @@ export default function PlaylistCard({ playlist }: PlaylistCardProps) {
 
   // Count should come from the playlist's own IDs first, not from the limited podcast cache.
   const audioCount =
+    playlist.podcasts?.length ??
     playlist.podcast_ids?.length ??
     playlist.audioCount ??
     getPodcastsForPlaylist(playlist.id, podcasts).length;
 
   // All playlists now use the same fetch target: the playlist UUID.
-  // The type only declares `podcast_ids`; `podcastIds` was never a real
-  // field, so it was always undefined here.
-  const idsArray: string[] = playlist.podcast_ids || [];
-  const idsStr = idsArray.join(",");
+  // Prefer embedded `playlist.podcasts` when available; fall back to `podcast_ids`.
+  let idsArray: string[] = [];
+  let idsStr = "";
+  if (playlist.podcasts?.length > 0) {
+    idsArray = playlist.podcasts.map((p) => p.id);
+    idsStr = idsArray.join(",");
+  } else {
+    idsArray = playlist.podcast_ids || [];
+    idsStr = idsArray.join(",");
+  }
 
   // 🎯 Load first 4 podcasts for cover display if not already loaded
   useEffect(() => {
     if (audioCount > 0 && playlistPodcasts.length === 0) {
-      const contextPodcasts = getPodcastsForPlaylist(playlist.id, podcasts);
-      if (contextPodcasts.length > 0) {
-        setPlaylistPodcasts(contextPodcasts);
-      } else if (playlist.isPredefined) {
-        fetchPodcasts({
-          action: "list",
-          playlist_id: playlist.id,
-          limit: 4,
-          offset: 0,
-        }).then(setPlaylistPodcasts)
-          .catch(() => setPlaylistPodcasts([]));
-      } else if (idsArray.length > 0) {
-        fetchPodcasts({
-          action: "list",
-          podcast_ids: idsArray.slice(0, 4).join(","),
-        }).then(setPlaylistPodcasts)
-          .catch(() => setPlaylistPodcasts([]));
+      // Prefer embedded podcasts from the playlist
+      if (playlist.podcasts?.length > 0) {
+        setPlaylistPodcasts(playlist.podcasts.slice(0, 4));
+      } else {
+        const contextPodcasts = getPodcastsForPlaylist(playlist.id, podcasts);
+        if (contextPodcasts.length > 0) {
+          setPlaylistPodcasts(contextPodcasts);
+        } else if (playlist.isPredefined) {
+          fetchPodcasts({
+            action: "list",
+            playlist_id: playlist.id,
+            limit: 4,
+            offset: 0,
+          }).then(setPlaylistPodcasts)
+            .catch(() => setPlaylistPodcasts([]));
+        } else if (idsArray.length > 0) {
+          fetchPodcasts({
+            action: "list",
+            podcast_ids: idsArray.slice(0, 4).join(","),
+          }).then(setPlaylistPodcasts)
+            .catch(() => setPlaylistPodcasts([]));
+        }
       }
     }
   }, [playlist.id, audioCount, playlist.isPredefined, idsStr, podcasts]);
@@ -99,23 +111,28 @@ export default function PlaylistCard({ playlist }: PlaylistCardProps) {
   // 🎯 Load ALL podcasts for download functionality
   useEffect(() => {
     if (audioCount > 0 && allPlaylistPodcasts.length === 0) {
-      const contextPodcasts = getPodcastsForPlaylist(playlist.id, podcasts);
-      if (contextPodcasts.length === audioCount) {
-        setAllPlaylistPodcasts(contextPodcasts);
-      } else if (playlist.isPredefined) {
-        fetchPodcasts({
-          action: "list",
-          playlist_id: playlist.id,
-          limit: audioCount,
-          offset: 0,
-        }).then(setAllPlaylistPodcasts)
-          .catch(() => setAllPlaylistPodcasts([]));
-      } else if (idsArray.length > 0) {
-        fetchPodcasts({
-          action: "list",
-          podcast_ids: idsStr,
-        }).then(setAllPlaylistPodcasts)
-          .catch(() => setAllPlaylistPodcasts([]));
+      // Prefer embedded podcasts from the playlist
+      if (playlist.podcasts?.length > 0 && playlist.podcasts.length === audioCount) {
+        setAllPlaylistPodcasts(playlist.podcasts);
+      } else {
+        const contextPodcasts = getPodcastsForPlaylist(playlist.id, podcasts);
+        if (contextPodcasts.length === audioCount) {
+          setAllPlaylistPodcasts(contextPodcasts);
+        } else if (playlist.isPredefined) {
+          fetchPodcasts({
+            action: "list",
+            playlist_id: playlist.id,
+            limit: audioCount,
+            offset: 0,
+          }).then(setAllPlaylistPodcasts)
+            .catch(() => setAllPlaylistPodcasts([]));
+        } else if (idsArray.length > 0) {
+          fetchPodcasts({
+            action: "list",
+            podcast_ids: idsStr,
+          }).then(setAllPlaylistPodcasts)
+            .catch(() => setAllPlaylistPodcasts([]));
+        }
       }
     }
   }, [playlist.id, audioCount, playlist.isPredefined, idsStr, podcasts, playlistPodcasts]);

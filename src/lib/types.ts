@@ -24,13 +24,25 @@ export type Platform = {
   description: string;
   image_url: string | null;
   podcast_count: number;
-  podcasts: Podcast[];
+  
+
+export type PlatformArtist = {
+  uuid: string;
+  name: string;
+  description: string;
+  image_url: string | null;
+  podcast_count: number;
+  created_at?: string;
+};
+
+podcasts: Podcast[];
 };
 
 export type Playlist = {
   id: string;
   name: string;
   podcast_ids: string[];
+  podcasts?: Podcast[];
   created_at: string;
   cover: string | null;
   coverArt?: string | null;

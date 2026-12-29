@@ -53,3 +53,20 @@ export const PODCAST_SELECT_COLUMNS = podcastSelectColumns(false)
 export const PUBLIC_PODCAST_SELECT_COLUMNS = podcastSelectColumns(true)
 
 export const UUID_ARRAY_PLACEHOLDER = "uuid[]"
+
+/**
+ * Recommended indexes for the platform detail endpoints. Run these manually
+ * in the Neon SQL editor; the application never executes DDL.
+ */
+export const PLATFORM_DETAIL_INDEX_STATEMENTS = [
+  "CREATE INDEX IF NOT EXISTS idx_admin_playlist_items_playlist_id ON admin_playlist_items (playlist_id);",
+  "CREATE INDEX IF NOT EXISTS idx_admin_playlist_items_podcast_id ON admin_playlist_items (podcast_id);",
+  "CREATE INDEX IF NOT EXISTS idx_podcast_platforms_platform_id ON podcast_platforms (platform_id);",
+  "CREATE INDEX IF NOT EXISTS idx_podcast_platforms_podcast_id ON podcast_platforms (podcast_id);",
+  "CREATE INDEX IF NOT EXISTS idx_podcast_categories_category_uuid ON podcast_categories (category_uuid);",
+  "CREATE INDEX IF NOT EXISTS idx_podcast_categories_podcast_id ON podcast_categories (podcast_id);",
+  "CREATE INDEX IF NOT EXISTS idx_podcasts_created_at ON podcasts (created_at DESC);",
+  "CREATE INDEX IF NOT EXISTS idx_playlists_created_at ON playlists (created_at DESC);",
+  "CREATE INDEX IF NOT EXISTS idx_platforms_name_lower ON platforms (LOWER(name));",
+  "CREATE INDEX IF NOT EXISTS idx_podcast_artists_artist_uuid ON podcast_artists (artist_uuid);"
+]

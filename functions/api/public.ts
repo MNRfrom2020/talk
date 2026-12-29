@@ -680,6 +680,7 @@ export async function getPublicPlaylist(
     `
       SELECT
         pl.id::text AS id,
+
         pl.name,
         pl.description,
         pl.cover_art,
@@ -711,6 +712,76 @@ export async function getPublicPlaylist(
   )
   return mapPublicPlaylist(row, itemResult.rows.map(mapPublicPodcast))
 }
+
+
+export async function listPublicPlatformArtists(
+  db: Queryable,
+  platformId: string
+): Promise<PublicListResult<PublicTaxonomy>> {
+  const result = await db.query<Row>(
+    `SELECT
+      a.uuid::text AS uuid,
+      a.name,
+      a.description,
+      a.image_url,
+      a.created_at,
+      count(DISTINCT pa.podcast_id)::int AS podcast_count
+    FROM artists a
+    JOIN podcast_artists pa ON pa.artist_uuid = a.uuid
+    JOIN podcasts p ON p.id = pa.podcast_id
+    WHERE p.created_at <= now()
+      AND EXISTS (
+        SELECT 1
+        FROM podcast_platforms pp
+        WHERE pp.podcast_id = p.id
+          AND pp.platform_id = $1::uuid
+      )
+    GROUP BY a.uuid, a.name, a.description, a.image_url, a.created_at
+    ORDER BY a.name ASC, a.uuid ASC
+    `,
+    [platformId]
+  )
+  const rows = result.rows
+  const podcastsByArtist = new Map<string, PublicPodcast[]>()
+  const artistIds = rows
+    .map((row) => typeof row.uuid === "string" ? row.uuid : String(row.uuid ?? ""))
+    .filter(Boolean)
+
+  if (artistIds.length > 0) {
+    const podcastResult = await db.query<Row>(
+      `SELECT
+        pa.artist_uuid::text AS relation_uuid,
+        pa.artist_uuid::text AS artist_uuid,
+        ${PODCAST_SELECT_COLUMNS}
+      FROM podcast_artists pa
+      JOIN podcasts p ON p.id = pa.podcast_id
+      WHERE pa.artist_uuid = ANY($1::uuid[])
+        AND p.created_at <= now()
+      ORDER BY p.created_at DESC, p.id DESC
+      `,
+      [artistIds]
+    )
+    for (const row of podcastResult.rows) {
+      const key = String(row.relation_uuid ?? row.artist_uuid ?? "")
+      if (!key) continue
+      const list = podcastsByArtist.get(key)
+      const podcast = mapPublicPodcast(row)
+      if (list) {
+        list.push(podcast)
+      } else {
+        podcastsByArtist.set(key, [podcast])
+      }
+    }
+  }
+
+  const items = rows.map((row) =>
+    mapPublicTaxonomy(row, podcastsByArtist.get(String(row.uuid ?? "")) ?? [])
+  )
+
+  let count = items.length
+  return { items, count, paginated: false }
+}
+
 
 function validatePublicPath(segments: string[]): {
   resource: "podcasts" | "artists" | "categories" | "platforms" | "playlists"
