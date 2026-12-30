@@ -1,4 +1,4 @@
-import { HardDrive, ShieldCheck, ShieldAlert, ShieldOff } from "lucide-react";
+import { HardDrive, ShieldCheck, ShieldOff } from "lucide-react";
 import { Progress } from "@/components/ui/progress";
 import { Button } from "@/components/ui/button";
 import { formatBytes, toBengaliDigits } from "@/lib/format";
@@ -6,7 +6,8 @@ import type { StorageTotals } from "@/hooks/use-storage-manager";
 import type { StorageQuota } from "@/lib/storage-usage";
 
 /**
- * The bar at the top of the storage screen.
+ * The storage summary card shown at the top of both the files and storage tabs,
+ * where the listener comes to read numbers and act on them.
  *
  * Two numbers, deliberately not one:
  *
@@ -23,29 +24,41 @@ import type { StorageQuota } from "@/lib/storage-usage";
 const WARNING_AT = 0.8;
 const CRITICAL_AT = 0.95;
 
+/** Filled part of the quota bar, which has to say "nearly full" in colour. */
+const barColor = (fraction: number | null): string => {
+  if (fraction === null) return "bg-primary";
+  if (fraction >= CRITICAL_AT) return "bg-destructive";
+  if (fraction >= WARNING_AT) return "bg-amber-500";
+  return "bg-primary";
+};
+
 interface StorageSummaryProps {
   totals: StorageTotals;
   quota: StorageQuota | null;
   onManageClick?: () => void;
+  /** Turns the status row's own button on. Omitted where there is no handler. */
+  onRequestPersistence?: () => void;
+  /** While the browser is deciding on `persist()`. */
+  requesting?: boolean;
 }
 
-export function StorageSummary({ totals, quota, onManageClick }: StorageSummaryProps) {
+export function StorageSummary({
+  totals,
+  quota,
+  onManageClick,
+  onRequestPersistence,
+  requesting = false,
+}: StorageSummaryProps) {
   const fraction = quota?.usedFraction ?? null;
   const critical = fraction !== null && fraction >= CRITICAL_AT;
   const warning = fraction !== null && fraction >= WARNING_AT;
-
-  const usedColor = critical
-    ? "bg-destructive"
-    : warning
-      ? "bg-amber-500"
-      : "bg-primary";
 
   return (
     <section
       aria-label="স্টোরেজ সারাংশ"
       className="rounded-lg border border-border bg-card p-4 sm:p-5"
     >
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
+      <div className="flex min-h-9 flex-wrap items-center justify-between gap-2">
         <h2 className="flex items-center gap-2 font-headline text-lg font-semibold">
           <HardDrive className="h-5 w-5" aria-hidden="true" />
           স্টোরেজ
@@ -67,12 +80,12 @@ export function StorageSummary({ totals, quota, onManageClick }: StorageSummaryP
       {fraction !== null && quota?.quotaBytes ? (
         <div className="mt-4">
           <div className="mb-1.5 flex items-baseline justify-between text-xs text-muted-foreground">
-            <span>
+            <span className="tabular-nums">
               {formatBytes(quota.usageBytes)} / {formatBytes(quota.quotaBytes)}
             </span>
             <span className="tabular-nums">{toPercent(fraction)}</span>
           </div>
-          <Progress value={fraction * 100} className="h-2" indicatorClassName={usedColor} />
+          <Progress value={fraction * 100} className="h-2" indicatorClassName={barColor(fraction)} />
           <p className="mt-1.5 text-xs text-muted-foreground">
             এটি এই সাইটের সব কিছুর হিসাব — ছবির ক্যাশ ও অন্যান্য ক্যাশও গোনা হয়, শুধু
             অডিও নয়। তাই অডিওর যোগফলের চেয়ে সংখ্যা বেশি দেখাবে।
@@ -95,61 +108,67 @@ export function StorageSummary({ totals, quota, onManageClick }: StorageSummaryP
         </p>
       )}
 
-      <PersistenceStatus quota={quota} />
+      <PersistenceStatus
+        quota={quota}
+        onRequest={onRequestPersistence}
+        requesting={requesting}
+      />
     </section>
   );
 }
 
-function PersistenceStatus({ quota }: { quota: StorageQuota | null }) {
-  if (!quota || quota.persisted === "unsupported") return null;
-
-  const granted = quota.persisted === "granted";
-
-  return (
-    <div className="mt-4 flex items-start gap-2.5 border-t border-border pt-4">
-      {granted ? (
-        <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />
-      ) : (
-        <ShieldOff className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
-      )}
-      <div className="min-w-0 text-sm">
-        <p className="font-medium">
-          {granted ? "সুরক্ষিত স্টোরেজ চালু" : "সুরক্ষিত স্টোরেজ বন্ধ"}
-        </p>
-        <p className="text-muted-foreground">
-          {granted
-            ? "ফোনে জায়গা কমে গেলেও ব্রাউজার আপনার ডাউনলোড মুছবে না।"
-            : "জায়গা কমে গেলে ব্রাউজার ডাউনলোড মুছে দিতে পারে। চালু করলে ডাউনলোড নিরাপদ থাকবে।"}
-        </p>
-      </div>
-    </div>
-  );
-}
-
-/** The screen's own request button, kept beside the status it explains. */
-export function PersistenceCard({
+/**
+ * The card's persistence state, as one row.
+ *
+ * This used to be two: a status line inside the card and, below the card, an
+ * amber box repeating the same warning with the only button on the screen — so
+ * the listener read the same sentence twice to find one control. The button now
+ * lives in the row it belongs to.
+ */
+function PersistenceStatus({
   quota,
   onRequest,
-  requesting,
+  requesting = false,
 }: {
   quota: StorageQuota | null;
-  onRequest: () => void;
-  requesting: boolean;
+  onRequest?: () => void;
+  requesting?: boolean;
 }) {
   if (!quota || quota.persisted === "unsupported") return null;
-  if (quota.persisted === "granted") return null;
+
+  if (quota.persisted === "granted") {
+    return (
+      <div className="mt-4 flex items-start gap-2.5 border-t border-border pt-4">
+        <ShieldCheck
+          className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600"
+          aria-hidden="true"
+        />
+        <div className="min-w-0 text-sm">
+          <p className="font-medium">সুরক্ষিত স্টোরেজ চালু</p>
+          <p className="text-muted-foreground">
+            ফোনে জায়গা কমে গেলেও ব্রাউজার আপনার ডাউনলোড মুছবে না।
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-500/40 bg-amber-500/5 p-4">
-      <div className="flex items-start gap-2.5 text-sm">
-        <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
-        <span>
-          ডাউনলোড হারানোর ঝুঁকি আছে। ব্রাউজারকে বলে দিলে জায়গা কমলেও ডাউনলোড মুছবে না।
-        </span>
+    <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-amber-500/30 bg-amber-500/[0.06] px-3 py-2.5">
+      <div className="flex min-w-0 flex-1 items-start gap-2">
+        <ShieldOff className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
+        <div className="min-w-0">
+          <p className="text-sm font-medium">সুরক্ষিত স্টোরেজ বন্ধ</p>
+          <p className="text-xs text-muted-foreground">
+            জায়গা কমলে ব্রাউজার ফাইল মুছে দিতে পারে
+          </p>
+        </div>
       </div>
-      <Button size="sm" onClick={onRequest} disabled={requesting}>
-        {requesting ? "চালু হচ্ছে…" : "সুরক্ষিত স্টোরেজ চালু করুন"}
-      </Button>
+      {onRequest && (
+        <Button size="sm" className="h-8 shrink-0" onClick={onRequest} disabled={requesting}>
+          {requesting ? "চালু হচ্ছে…" : "চালু করুন"}
+        </Button>
+      )}
     </div>
   );
 }

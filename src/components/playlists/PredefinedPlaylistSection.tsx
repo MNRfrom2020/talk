@@ -4,6 +4,7 @@ import * as React from "react";
 import { usePlaylist } from "@/context/PlaylistContext";
 import PlaylistCard from "./PlaylistCard";
 import { Button } from "@/components/ui/button";
+import PodcastRow, { ROW_ITEM } from "@/components/podcasts/PodcastRow";
 
 const getRowLimit = () => {
   if (typeof window === "undefined") {
@@ -17,7 +18,11 @@ const getRowLimit = () => {
   return 2; // mobile
 };
 
-export default function PredefinedPlaylistSection() {
+export default function PredefinedPlaylistSection({
+  layout = "grid",
+}: {
+  layout?: "grid" | "row";
+}) {
   const { playlists } = usePlaylist();
   const [isExpanded, setIsExpanded] = React.useState(false);
   const [rowLimit, setRowLimit] = React.useState(getRowLimit());
@@ -45,6 +50,21 @@ export default function PredefinedPlaylistSection() {
 
   if (favoritePlaylists.length === 0) {
     return null;
+  }
+
+  // A scrolling row shows every saved playlist at once — no slice, no
+  // "See all", no resize listener deciding how many fit. The `ROW_ITEM`
+  // wrapper gives each card its fixed width and `shrink-0`.
+  if (layout === "row") {
+    return (
+      <PodcastRow title="Saved Playlists">
+        {favoritePlaylists.map((playlist) => (
+          <div key={playlist.id} className={ROW_ITEM}>
+            <PlaylistCard playlist={playlist} />
+          </div>
+        ))}
+      </PodcastRow>
+    );
   }
 
   const displayedPlaylists =

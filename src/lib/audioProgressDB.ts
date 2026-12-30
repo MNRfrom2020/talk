@@ -4,7 +4,7 @@ const DB_NAME = "playback-progress-db";
 const DB_VERSION = 1;
 const STORE_NAME = "progress";
 
-interface ProgressRecord {
+export interface ProgressRecord {
   podcastId: string;
   currentTime: number;
   updatedAt: number; // Date.now()
@@ -138,4 +138,27 @@ export async function getAllProgress(): Promise<Record<string, number>> {
   }
 
   return result;
+}
+
+/** Raw progress records, including their original updatedAt timestamps. */
+export async function getAllProgressRecords(): Promise<ProgressRecord[]> {
+  const db = getDb();
+  if (!db) return [];
+  return (await db).getAll(STORE_NAME);
+}
+
+/** Replace all progress records without changing their updatedAt values. */
+export async function replaceProgressRecords(
+  records: ProgressRecord[],
+): Promise<void> {
+  const db = getDb();
+  if (!db) return;
+
+  const dbInstance = await db;
+  const tx = dbInstance.transaction(STORE_NAME, "readwrite");
+  await tx.store.clear();
+  for (const record of records) {
+    await tx.store.put(record);
+  }
+  await tx.done;
 }

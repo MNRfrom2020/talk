@@ -7,7 +7,6 @@ import Player from "@/components/layout/Player";
 import AppSidebar from "@/components/layout/AppSidebar";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import HistoryList from "@/components/podcasts/HistoryList";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import MobileHeader from "@/components/layout/MobileHeader";
 import { CreatePlaylistDialog } from "@/components/playlists/CreatePlaylistDialog";
 import { Button } from "@/components/ui/button";
@@ -24,12 +23,18 @@ export default function LibraryPage() {
   const { isExpanded } = usePlayer();
   return (
     <SidebarProvider>
-      <div className="flex h-screen w-full flex-col bg-background">
+      <div className="flex h-screen w-full min-w-0 flex-col bg-background">
         <MobileHeader />
         <div className="flex flex-1 overflow-hidden">
           <AppSidebar />
           <SidebarInset className="flex flex-1 flex-col">
-            <ScrollArea className="h-full">
+            {/*
+              Native overflow, not ScrollArea: Radix wraps its content in a
+              `display: table` box that sizes to its content, which widens the
+              horizontal rows past the viewport and leaves them nothing of
+              their own to scroll.
+            */}
+            <div className="page-scroll h-full min-h-0 min-w-0 overflow-x-hidden overflow-y-auto">
               <main
                 className={cn(
                   "p-4 sm:p-6 lg:p-8",
@@ -50,22 +55,22 @@ export default function LibraryPage() {
                   </div>
 
                   {/* 1. Recently Played */}
-                  <HistoryList />
+                  <HistoryList layout="row" />
 
                   {/* 2. Your Downloads */}
-                  <DownloadedList />
+                  <DownloadedList layout="row" />
 
                   {/* 3. Downloaded Playlists */}
-                  <DownloadedPlaylistSection />
+                  <DownloadedPlaylistSection layout="row" />
 
                   {/* 4. Saved Playlists (Predefined/Favorites) */}
-                  <PredefinedPlaylistSection />
+                  <PredefinedPlaylistSection layout="row" />
 
                   {/* 5. Your Playlists (User-created) */}
                   <PlaylistList />
                 </div>
               </main>
-            </ScrollArea>
+            </div>
           </SidebarInset>
         </div>
         <AnimatePresence>

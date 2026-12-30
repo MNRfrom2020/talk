@@ -132,6 +132,63 @@ export async function saveOfflineCache(playlists: Playlist[]): Promise<void> {
   );
 }
 
+// ─── Bulk raw helpers for backup/restore ───
+
+export interface RawFavoritesData {
+  favoritePredefinedIds: { ids: string[]; updatedAt: number } | null;
+  userPlaylists: Playlist[];
+}
+
+export async function getRawFavoritesData(): Promise<RawFavoritesData> {
+  const db = getDb();
+  if (!db) return { favoritePredefinedIds: null, userPlaylists: [] };
+
+  const dbInstance = await db;
+  const [favoriteRecord, userPlaylists] = await Promise.all([
+    dbInstance.get("favoritePredefinedIds", "ids"),
+    dbInstance.getAll("userPlaylists"),
+  ]);
+
+  return {
+    favoritePredefinedIds: favoriteRecord
+      ? { ids: [...favoriteRecord.ids], updatedAt: favoriteRecord.updatedAt }
+      : null,
+    userPlaylists,
+  };
+}
+
+export async function replaceRawFavoritesData(
+  data: RawFavoritesData,
+): Promise<void> {
+  const db = getDb();
+  if (!db) return;
+
+  const dbInstance = await db;
+  const tx = dbInstance.transaction(
+    ["favoritePredefinedIds", "userPlaylists"],
+    "readwrite",
+  );
+  const favoritesStore = tx.objectStore("favoritePredefinedIds");
+  const playlistsStore = tx.objectStore("userPlaylists");
+
+  await favoritesStore.clear();
+  if (data.favoritePredefinedIds) {
+    await favoritesStore.put(
+      {
+        ids: [...data.favoritePredefinedIds.ids],
+        updatedAt: data.favoritePredefinedIds.updatedAt,
+      },
+      "ids",
+    );
+  }
+
+  await playlistsStore.clear();
+  for (const playlist of data.userPlaylists) {
+    await playlistsStore.put(playlist);
+  }
+  await tx.done;
+}
+
 // ─── Combined helpers for PlaylistContext ───
 
 /**

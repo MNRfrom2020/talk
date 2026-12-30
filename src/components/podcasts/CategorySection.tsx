@@ -9,6 +9,7 @@ import PodcastCard from "./PodcastCard";
 import PodcastRow, { ROW_ITEM } from "./PodcastRow";
 import { Loader2, Radio } from "lucide-react";
 import { usePodcast } from "@/context/PodcastContext";
+import { useInfiniteScroll } from "@/hooks/use-infinite-scroll";
 
 const getItemsPerRow = () => {
   if (typeof window === "undefined") {
@@ -43,6 +44,8 @@ export default function CategorySection({
   name,
   isFirstOnPage,
   layout = "grid",
+  rowPaging = true,
+  pageSize = 20,
 }: {
   title: string;
   podcasts?: Podcast[];
@@ -54,8 +57,18 @@ export default function CategorySection({
    * "row" is the scrolling, arrow-driven presentation used on the home page;
    * "grid" keeps the inline "See all" expansion for the pages that are a list
    * first and a browse second, where a reader is scanning for one row.
+   * "infinite" is a grid that tops itself up as the reader reaches the bottom,
+   * with no "See all" in the way.
    */
-  layout?: "grid" | "row";
+  layout?: "grid" | "row" | "infinite";
+  /**
+   * Whether a "row" keeps paging as its sentinel is reached. False for a row
+   * whose list is already complete in memory — the sentinel would otherwise
+   * query for a category named after the section and append nothing.
+   */
+  rowPaging?: boolean;
+  /** How many cards an "infinite" grid shows before it reaches for the next. */
+  pageSize?: number;
 }) {
   const { fetchPodcasts } = usePodcast();
   const [itemsPerRow, setItemsPerRow] = useState(getItemsPerRow());
@@ -64,6 +77,9 @@ export default function CategorySection({
   const [isExpanded, setIsExpanded] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [hasMore, setHasMore] = useState(true);
+  // How many cards an "infinite" grid has shown so far. The list itself is
+  // already complete in memory, so paging here is a slice, not a request.
+  const [visibleCount, setVisibleCount] = useState(pageSize);
   const loaderRef = useRef<HTMLDivElement>(null);
   // True when the parent supplies the list, so this section never queries by
   // its own title.
@@ -173,7 +189,16 @@ export default function CategorySection({
     setIsExpanded(false);
   };
 
-  const displayedPodcasts = isExpanded ? podcasts : podcasts.slice(0, itemsPerRow);
+  /**
+   * An "infinite" grid tops itself up as the reader reaches the bottom, so it
+   * slices to what has been revealed rather than to what fits in a row.
+   */
+  const displayedPodcasts =
+    layout === "infinite"
+      ? podcasts.slice(0, visibleCount)
+      : isExpanded
+        ? podcasts
+        : podcasts.slice(0, itemsPerRow);
 
   /**
    * The row's paging callback. Guarded here as well as in the row's own effect,
@@ -185,8 +210,20 @@ export default function CategorySection({
     void loadData();
   }, [isLoading, hasMore, loadData]);
 
+  /**
+   * The grid's next page. The list is already in memory, so revealing it costs
+   * nothing but a slice — the observer simply moves the window on. It stops
+   * observing once everything is shown, and is never armed outside
+   * "infinite" mode, so the row and grid layouts are untouched.
+   */
+  useInfiniteScroll(
+    loaderRef,
+    () => setVisibleCount((count) => count + pageSize),
+    layout === "infinite" && visibleCount < podcasts.length,
+  );
+
   useEffect(() => {
-    if (layout === "row" || !isExpanded || !hasMore) return;
+    if (layout !== "grid" || !isExpanded || !hasMore) return;
 
     const observer = new IntersectionObserver(
       (entries) => {
@@ -219,8 +256,8 @@ export default function CategorySection({
     return (
       <PodcastRow
         title={title}
-        onLoadMore={loadMore}
-        hasMore={hasMore}
+        onLoadMore={rowPaging ? loadMore : undefined}
+        hasMore={rowPaging && hasMore}
         loading={isLoading}
       >
         {podcasts.map((podcast, cardIndex) => (
@@ -257,7 +294,11 @@ export default function CategorySection({
             {title}
           </h2>
         )}
-        {hasMore && !isExpanded ? (
+        {/* "infinite" mode reveals the list as the reader scrolls, so the
+            expansion buttons would be a second, competing way to do the same
+            thing — and one that jumps instead of paging. */}
+        {layout !== "infinite" &&
+          (hasMore && !isExpanded ? (
             <Button variant="link" onClick={handleSeeAll}>
               See all
             </Button>
@@ -265,7 +306,7 @@ export default function CategorySection({
             <Button variant="link" onClick={handleShowLess}>
               Show less
             </Button>
-          ) : null}
+          ) : null)}
       </div>
       <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 sm:gap-6 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6">
         {displayedPodcasts.map((podcast, cardIndex) => (
@@ -281,7 +322,17 @@ export default function CategorySection({
         ))}
         {isLoading && <Loader />}
       </div>
-       <div ref={loaderRef} />
+      {/*
+        The grid's paging sentinel. "infinite" mode drops it once everything is
+        revealed, so a short list ends with no empty footer under it; the plain
+        grid keeps it mounted at all times, because its observer is attached
+        while expanded and would find nothing to watch otherwise.
+      */}
+      {layout === "infinite" ? (
+        visibleCount < podcasts.length && <div ref={loaderRef} />
+      ) : (
+        <div ref={loaderRef} />
+      )}
     </section>
   );
 }

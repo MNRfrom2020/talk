@@ -8,7 +8,14 @@ import CategorySection from "./CategorySection";
 import { readJson, writeJson } from "@/lib/safe-storage";
 import { subscribeToDownloads } from "@/lib/download-events";
 
-export default function DownloadedList() {
+export default function DownloadedList({
+  layout = "grid",
+  pageSize,
+}: {
+  layout?: "grid" | "row" | "infinite";
+  /** Cards per page for `layout="infinite"`; omitted to take the default. */
+  pageSize?: number;
+}) {
   const [individualDownloads, setIndividualDownloads] = useState<Podcast[]>([]);
   const [isLoading, setIsLoading] = useState(true);
 
@@ -85,5 +92,18 @@ export default function DownloadedList() {
     );
   }
 
-  return <CategorySection title="Your Downloads" podcasts={individualDownloads} />;
+  // The downloads are already complete in memory, so a scrolling row must not
+  // arm its paging sentinel — it would query for a category named after this
+  // section and append nothing. Neither `rowPaging` nor the fetch path is used
+  // outside `layout="row"`, so the grid's inline "See all" keeps working and
+  // `layout="infinite"` only ever slices the list it already has.
+  return (
+    <CategorySection
+      title="Your Downloads"
+      podcasts={individualDownloads}
+      layout={layout}
+      rowPaging={false}
+      pageSize={pageSize}
+    />
+  );
 }

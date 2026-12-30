@@ -9,6 +9,11 @@ export interface HistoryRecord {
   listenedAt: number; // Date.now()
 }
 
+export interface LastPlayedRecord {
+  id: string;
+  updatedAt: number;
+}
+
 interface ListeningHistoryDB extends DBSchema {
   /** All history entries, keyed by podcast ID */
   history: {
@@ -130,4 +135,51 @@ export async function clearHistory(): Promise<void> {
     tx.objectStore("lastPlayed").clear(),
     tx.done,
   ]);
+}
+
+/** Raw history records, including their original listenedAt timestamps. */
+export async function getAllHistoryRecords(): Promise<HistoryRecord[]> {
+  const db = getDb();
+  if (!db) return [];
+  return (await db).getAll("history");
+}
+
+/** Replace all history records without changing their listenedAt values. */
+export async function replaceHistoryRecords(
+  records: HistoryRecord[],
+): Promise<void> {
+  const db = getDb();
+  if (!db) return;
+
+  const dbInstance = await db;
+  const tx = dbInstance.transaction("history", "readwrite");
+  await tx.store.clear();
+  for (const record of records) {
+    await tx.store.put(record);
+  }
+  await tx.done;
+}
+
+/** Raw last-played record, preserving its original updatedAt timestamp. */
+export async function getLastPlayedRecord(): Promise<LastPlayedRecord | null> {
+  const db = getDb();
+  if (!db) return null;
+  return (await (await db).get("lastPlayed", "id")) ?? null;
+}
+
+/** Replace (or clear) the last-played record with an exact stored value. */
+export async function replaceLastPlayedRecord(
+  record: LastPlayedRecord | null,
+): Promise<void> {
+  const db = getDb();
+  if (!db) return;
+
+  const dbInstance = await db;
+  const tx = dbInstance.transaction("lastPlayed", "readwrite");
+  if (record) {
+    await tx.store.put(record, "id");
+  } else {
+    await tx.store.clear();
+  }
+  await tx.done;
 }

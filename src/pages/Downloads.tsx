@@ -6,7 +6,6 @@ import BottomNavBar from "@/components/layout/BottomNavBar";
 import Player from "@/components/layout/Player";
 import AppSidebar from "@/components/layout/AppSidebar";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import MobileHeader from "@/components/layout/MobileHeader";
 import { cn } from "@/lib/utils";
@@ -16,6 +15,7 @@ import DownloadedPlaylistSection from "@/components/playlists/DownloadedPlaylist
 import { StorageSummary } from "@/components/storage/StorageSummary";
 import { StorageManager } from "@/components/storage/StorageManager";
 import { useStorageManager } from "@/hooks/use-storage-manager";
+import { useToast } from "@/hooks/use-toast";
 import { useSearchParams } from "react-router-dom";
 
 export default function DownloadsPage() {
@@ -31,15 +31,40 @@ export default function DownloadsPage() {
   // change events.
   const storage = useStorageManager();
   const { totals, quota } = storage;
+  const { toast } = useToast();
+  const [requesting, setRequesting] = useState(false);
+
+  const onRequestPersistence = async () => {
+    setRequesting(true);
+    try {
+      const result = await storage.askForPersistence();
+      toast({
+        title: result === "granted" ? "সুরক্ষিত স্টোরেজ চালু হয়েছে" : "চালু করা যায়নি",
+        description:
+          result === "granted"
+            ? "জায়গা কমলেও ব্রাউজার আপনার ডাউনলোড মুছবে না।"
+            : "ব্রাউজার অনুমতি দেয়নি। ফাইল মুছে জায়গা ফাঁকা করা যাবে।",
+      });
+    } finally {
+      setRequesting(false);
+    }
+  };
 
   return (
     <SidebarProvider>
-      <div className="flex h-screen w-full flex-col bg-background">
+      <div className="flex h-screen w-full min-w-0 flex-col bg-background">
         <MobileHeader />
         <div className="flex flex-1 overflow-hidden">
           <AppSidebar />
           <SidebarInset className="flex flex-1 flex-col">
-            <ScrollArea className="h-full">
+            {/*
+              Native overflow, not ScrollArea: Radix wraps its content in a
+              `display: table` box that sizes to its content, which widens the
+              horizontal row past the viewport and leaves it nothing of its own
+              to scroll. A native scroller is also what the grid's
+              IntersectionObserver wants underneath it.
+            */}
+            <div className="page-scroll h-full min-h-0 min-w-0 overflow-x-hidden overflow-y-auto">
               <main
                 className={cn(
                   "p-4 sm:p-6 lg:p-8",
@@ -61,18 +86,28 @@ export default function DownloadsPage() {
                     </TabsList>
 
                     <TabsContent value="files" className="space-y-8">
-                      <StorageSummary totals={totals} quota={quota} onManageClick={() => setTab("storage")} />
-                      <DownloadedPlaylistSection />
-                      <DownloadedList />
+                      <StorageSummary
+                        totals={totals}
+                        quota={quota}
+                        onManageClick={() => setTab("storage")}
+                        onRequestPersistence={onRequestPersistence}
+                        requesting={requesting}
+                      />
+                      <DownloadedPlaylistSection layout="row" />
+                      <DownloadedList layout="infinite" pageSize={20} />
                     </TabsContent>
 
                     <TabsContent value="storage">
-                      <StorageManager manager={storage} />
+                      <StorageManager
+                        manager={storage}
+                        onRequestPersistence={onRequestPersistence}
+                        requesting={requesting}
+                      />
                     </TabsContent>
                   </Tabs>
                 </div>
               </main>
-            </ScrollArea>
+            </div>
           </SidebarInset>
         </div>
         <AnimatePresence>

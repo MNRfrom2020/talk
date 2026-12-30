@@ -4,13 +4,12 @@
 import * as React from "react";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { AnimatePresence } from "framer-motion";
-import { Camera, Clapperboard, Mic, User, TrendingUp, Home, ExternalLink, Edit3 } from "lucide-react";
+import { Camera, Clapperboard, Download, Mic, Upload, User, ExternalLink, Edit3, TrendingUp } from "lucide-react";
 
 import { useForm } from "react-hook-form";
 import { z } from "zod";
-import { Link } from "react-router-dom";
 import { useNavigate } from "react-router-dom";
-import { readRaw, safeParse, writeRaw } from "@/lib/safe-storage";
+import { exportBackup, importBackup, type ImportMode } from "@/lib/user-data-backup";
 
 
 import AppSidebar from "@/components/layout/AppSidebar";
@@ -37,6 +36,7 @@ import { useUser } from "@/context/UserContext";
 import { useToast } from "@/hooks/use-toast";
 import MobileHeader from "@/components/layout/MobileHeader";
 import { cn } from "@/lib/utils";
+import type { Podcast } from "@/lib/types";
 import ListeningChart from "@/components/podcasts/ListeningChart";
 import { usePlaylist } from "@/context/PlaylistContext";
 import { usePodcast } from "@/context/PodcastContext";
@@ -65,7 +65,7 @@ const StatCard = ({
   value: string | number;
   icon: React.ReactNode;
 }) => (
-  <Card>
+  <Card className="p-3.5 sm:p-5">
     <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
       <CardTitle className="text-sm font-medium">{title}</CardTitle>
       {icon}
@@ -78,8 +78,8 @@ const StatCard = ({
 
 export default function ProfilePage() {
   const { user, updateUser, logout, loading: userLoading } = useUser();
-  const { isExpanded, history, loadListeningHistory } = usePlayer();
-  const { podcasts } = usePodcast();
+  const { isExpanded, history, loadListeningHistory, pause } = usePlayer();
+  const { podcasts, fetchPodcasts } = usePodcast();
   const { getPodcastsForPlaylist, FAVORITES_PLAYLIST_ID } = usePlaylist();
   const [avatarPreview, setAvatarPreview] = React.useState<string | null>(
     user.avatar,
@@ -88,6 +88,7 @@ export default function ProfilePage() {
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const { toast } = useToast();
   const navigate = useNavigate();
+  const [importMode, setImportMode] = React.useState<ImportMode>("merge");
 
   // 🎯 Load listening history only when Profile page mounts (on-demand)
   useEffect(() => {
@@ -202,32 +203,24 @@ export default function ProfilePage() {
     navigate('/');
   }
 
-  const handleExport = () => {
+  const handleExport = async () => {
     try {
-      const dataToExport: any = {};
-      const keysToExport = ["guest_profile", "podcast_history", "podcast_playlists_guest", "listening_log", "app_theme"];
-      
-      keysToExport.forEach(key => {
-        const item = readRaw(key);
-        if (!item) return;
-        // app_theme is stored as plain text on purpose; the rest is JSON. A
-        // corrupt value is skipped rather than aborting the whole export,
-        // which used to leave the user with no file at all.
-        if (key === "app_theme") {
-          dataToExport[key] = item;
-          return;
-        }
-        const parsed = safeParse<unknown>(item, undefined as unknown);
-        if (parsed !== undefined) dataToExport[key] = parsed;
+      const result = await exportBackup({
+        name: user.name,
+        avatar: user.avatar,
+        isGuest: user.isGuest,
+        isLoggedIn: user.isLoggedIn,
       });
+      if (!result.ok) {
+        throw new Error(result.error);
+      }
 
-      const jsonString = `data:text/json;charset=utf-8,${encodeURIComponent(
-        JSON.stringify(dataToExport, null, 2),
-      )}`;
+      const url = URL.createObjectURL(result.blob);
       const link = document.createElement("a");
-      link.href = jsonString;
-      link.download = "mnr-talks-backup.json";
+      link.href = url;
+      link.download = result.fileName;
       link.click();
+      URL.revokeObjectURL(url);
 
       toast({
         title: "Data Exported",
@@ -238,69 +231,104 @@ export default function ProfilePage() {
       toast({
         variant: "destructive",
         title: "Export Failed",
-        description: "There was an error while exporting your data.",
+        description: error instanceof Error ? error.message : "There was an error while exporting your data.",
       });
     }
   };
 
-  const handleImport = (event: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImport = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
 
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      try {
-        const text = e.target?.result;
-        if (typeof text !== "string") {
-          throw new Error("File is not a valid text file.");
+    // Replace-all clears targeted collections first, so it needs a confirm
+    // step so deleted favourites/playlists do not resurrect by accident.
+    if (importMode === "replace") {
+      const confirmed = window.confirm(
+        "Replace-all will clear your current favourites, playlists, history and listening log before importing. Deleted data cannot be recovered from this device. Continue?",
+      );
+      if (!confirmed) {
+        if (importFileInputRef.current) {
+          importFileInputRef.current.value = "";
         }
-        const data = safeParse<Record<string, unknown>>(text, null as unknown as Record<string, unknown>);
-        if (!data || typeof data !== "object" || Array.isArray(data)) {
-          throw new Error("The file is not a valid backup.");
-        }
-
-        // Only the keys this app owns are written. Importing an arbitrary file
-        // used to copy whatever keys it contained into localStorage, which is
-        // both a corruption risk and a way to overwrite unrelated state.
-        const IMPORTABLE_KEYS = [
-          "guest_profile",
-          "podcast_history",
-          "podcast_playlists_guest",
-          "listening_log",
-          "app_theme",
-        ] as const;
-
-        let applied = 0;
-        IMPORTABLE_KEYS.forEach((key) => {
-          if (!(key in data)) return;
-          const entry = data[key];
-          if (entry === null || entry === undefined) return;
-          const value = typeof entry === "string" ? entry : JSON.stringify(entry);
-          if (writeRaw(key, value)) applied++;
-        });
-
-        if (applied === 0) {
-          throw new Error("The file contained nothing this app can use.");
-        }
-
-        toast({
-          title: "Import Successful",
-          description: "Your data has been imported. The app will now reload.",
-        });
-
-        setTimeout(() => {
-          window.location.reload();
-        }, 1500);
-      } catch (error) {
-        console.error("Failed to import data", error);
-        toast({
-          variant: "destructive",
-          title: "Import Failed",
-          description: "The selected file is not valid or is corrupted.",
-        });
+        return;
       }
-    };
-    reader.readAsText(file);
+    }
+
+    try {
+      const result = await importBackup(file, importMode, {
+        resolvePodcasts: async (ids) => {
+          const data = await fetchPodcasts({
+            podcast_ids: ids.join(","),
+            limit: ids.length,
+            offset: 0,
+          });
+          const map = new Map<string, Podcast>();
+          for (const p of data) {
+            map.set(p.id, p);
+          }
+          return map;
+        },
+        pausePlayer: pause,
+        onReload: () => {
+          window.location.reload();
+        },
+        currentUser: {
+          name: user.name,
+          avatar: user.avatar,
+          isGuest: user.isGuest,
+          isLoggedIn: user.isLoggedIn,
+        },
+        updateUser,
+      });
+
+      if (!result.ok) {
+        throw new Error(result.error);
+      }
+
+      const { summary } = result;
+      const parts: string[] = [];
+      if (summary.profileApplied) parts.push("profile");
+      if (summary.settingsApplied) parts.push("playback rate");
+      if (summary.dailySecondsApplied) parts.push("listening log");
+      if (summary.restoredCounts.history > 0) {
+        parts.push(`${summary.restoredCounts.history} history entries`);
+      }
+      if (summary.restoredCounts.progress > 0) {
+        parts.push(`${summary.restoredCounts.progress} progress entries`);
+      }
+      if (summary.restoredCounts.playlists > 0) {
+        parts.push(`${summary.restoredCounts.playlists} playlists`);
+      }
+      if (summary.restoredCounts.favoritesEpisodes > 0) {
+        parts.push(`${summary.restoredCounts.favoritesEpisodes} favourite episodes`);
+      }
+      if (summary.restoredCounts.favoritesCollections > 0) {
+        parts.push(`${summary.restoredCounts.favoritesCollections} favourite collections`);
+      }
+      if (summary.skippedHistoryIds.length > 0) {
+        parts.push(`${summary.skippedHistoryIds.length} history IDs skipped (not in catalogue)`);
+      }
+      if (summary.ignoredLegacyKeys.length > 0) {
+        parts.push(`ignored legacy keys: ${summary.ignoredLegacyKeys.join(", ")}`);
+      }
+
+      toast({
+        title: "Import Successful",
+        description: parts.length > 0 ? parts.join(" • ") : "Nothing was restored.",
+      });
+    } catch (error) {
+      console.error("Failed to import data", error);
+      toast({
+        variant: "destructive",
+        title: "Import Failed",
+        description: error instanceof Error ? error.message : "The selected file is not valid or is corrupted.",
+      });
+    } finally {
+      // Always reset the input so the same file can be re-selected.
+      if (importFileInputRef.current) {
+        importFileInputRef.current.value = "";
+      }
+    }
   };
   
   const renderGuestForm = () => (
@@ -341,7 +369,7 @@ export default function ProfilePage() {
                 className={cn(
                   "p-4 sm:p-6 lg:p-8",
                   "pt-20 md:pt-8",
-                  "pb-20 md:pb-8",
+                  "pb-24 md:pb-8",
                 )}
               >
                <div className="mx-auto max-w-2xl">
@@ -354,13 +382,13 @@ export default function ProfilePage() {
                       {/* Avatar with Edit Button */}
                       <div className="relative">
                         <div className="relative">
-                          <Avatar className="h-36 w-36 ring-4 ring-primary/20 ring-offset-2 ring-offset-background">
+                          <Avatar className="h-24 w-24 sm:h-32 sm:w-32 ring-4 ring-primary/20 ring-offset-2 ring-offset-background">
                             <AvatarImage
                               src={avatarPreview ?? undefined}
                               alt={user.name}
                             />
                             <AvatarFallback className="bg-primary/10 text-4xl">
-                              <User className="h-16 w-16" />
+                              <User className="h-10 w-10 sm:h-16 sm:w-16" />
                             </AvatarFallback>
                           </Avatar>
                           {user.isGuest && (
@@ -431,13 +459,13 @@ export default function ProfilePage() {
                     <div className="flex flex-col items-center space-y-6">
                       {/* Avatar */}
                       <div className="relative">
-                        <Avatar className="h-36 w-36 ring-4 ring-primary/20 ring-offset-2 ring-offset-background">
+                        <Avatar className="h-24 w-24 sm:h-32 sm:w-32 ring-4 ring-primary/20 ring-offset-2 ring-offset-background">
                           <AvatarImage
                             src={user.avatar ?? undefined}
                             alt={user.name}
                           />
                           <AvatarFallback className="bg-primary/10 text-4xl">
-                            <User className="h-16 w-16" />
+                            <User className="h-10 w-10 sm:h-16 sm:w-16" />
                           </AvatarFallback>
                         </Avatar>
                       </div>
@@ -479,14 +507,11 @@ export default function ProfilePage() {
                     </div>
                   )}
 
-                  <Separator />
-
-
                   {/* Stats Section */}
-                  <div className="space-y-4">
-                    <h2 className="text-center text-lg font-medium">Your Stats (Last 30 Days)</h2>
+                  <div className="space-y-6">
+                    <h2 className="text-left text-lg font-medium">Your Stats (Last 30 Days)</h2>
                     {stats.totalPlayed > 0 ? (
-                       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                       <div className="w-full grid grid-cols-1 sm:grid-cols-3 gap-3">
                         <StatCard
                           title="Audio Played"
                           value={stats.totalPlayed.toString()}
@@ -512,8 +537,6 @@ export default function ProfilePage() {
 
                   {/* Favorite Audios Section */}
                   {favoritePodcasts.length > 0 && (
-                    <>
-                      <Separator />
                       <section>
                         {/* Header with "See all" button */}
                         <div className="flex items-center justify-between mb-4">
@@ -544,61 +567,108 @@ export default function ProfilePage() {
                           )}
                         </div>
                       </section>
-                    </>
-                  )}
+                    )}
 
-                  <Separator />
+                    {/* Data Management */}
+                  <div className="w-full space-y-6">
+                    <Card className="w-full rounded-xl border border-border bg-card overflow-hidden">
+                      <div className="p-4 sm:p-5">
+                        <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2 sm:gap-4">
+                          <div>
+                            <h3 className="text-base font-semibold leading-none">Data Management</h3>
+                            <p className="mt-1 text-xs text-muted-foreground leading-relaxed">
+                              Back up or restore your playlists, history, and progress.
+                            </p>
+                          </div>
+                        </div>
 
-                  {/* Data Management Section */}
-                  <div className="w-full space-y-4 mb-20 md:mb-0">
-                     <h2 className="text-center text-lg font-medium">Data Management</h2>
-                      <Button
-                        variant="secondary"
-                        className="w-full"
-                        onClick={handleExport}
-                      >
-                        Export My Data
-                      </Button>
-                       <Button
-                        variant="secondary"
-                        className="w-full"
-                        onClick={() => importFileInputRef.current?.click()}
-                      >
-                        Import My Data
-                      </Button>
-                       <input
+                        {/* Export row */}
+                        <div className="border-t border-border p-4 mt-4 sm:mt-0 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                          <div>
+                            <p className="text-sm font-medium">Export backup</p>
+                            <p className="text-xs text-muted-foreground">Download a compact JSON file of your data.</p>
+                          </div>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="w-full sm:w-28 shrink-0"
+                            onClick={handleExport}
+                          >
+                            <Download className="mr-2 h-4 w-4" /> Export
+                          </Button>
+                        </div>
+
+                        {/* Import row */}
+                        <div className="border-t border-border p-4 space-y-3">
+                          <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+                            <div className="flex-1">
+                              <p className="text-sm font-medium">Import backup</p>
+                              <p className="text-xs text-muted-foreground">
+                                {importMode === "merge"
+                                  ? "Keeps existing data and merges updates."
+                                  : "Overwrites existing local data."}
+                              </p>
+                              <div className="mt-3 grid grid-cols-2 gap-2 w-full">
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  className={`h-9 w-full rounded-md border text-sm font-medium transition-colors ${
+                                    importMode === "merge"
+                                      ? "border-foreground/25 bg-secondary text-foreground"
+                                      : "border-border bg-transparent text-muted-foreground hover:text-foreground"
+                                  }`}
+                                  aria-pressed={importMode === "merge"}
+                                  onClick={() => setImportMode("merge")}
+                                >
+                                  Merge
+                                </Button>
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  className={`h-9 w-full rounded-md border text-sm font-medium transition-colors ${
+                                    importMode === "replace"
+                                      ? "border-destructive/40 bg-destructive/15 text-destructive"
+                                      : "border-border bg-transparent text-muted-foreground hover:text-foreground"
+                                  }`}
+                                  aria-pressed={importMode === "replace"}
+                                  onClick={() => setImportMode("replace")}
+                                >
+                                  Replace all
+                                </Button>
+                              </div>
+                            </div>
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              className="w-full sm:w-28 shrink-0"
+                              onClick={() => importFileInputRef.current?.click()}
+                            >
+                              <Upload className="mr-2 h-4 w-4" /> Import
+                            </Button>
+                          </div>
+                        </div>
+                      </div>
+
+                      <input
                         type="file"
                         ref={importFileInputRef}
-                       className="hidden"
+                        className="hidden"
                         accept=".json"
                         onChange={handleImport}
                       />
-                      {!user.isGuest && <GoogleDriveBackupCard />}
+                    </Card>
+                    {!user.isGuest && <GoogleDriveBackupCard />}
                   </div>
 
-                  <Separator />
-
                   {/* Logout Section */}
-                  <div className="w-full space-y-2">
+                  <div className="w-full space-y-6">
                     <Button
                       variant="outline"
-                      className="w-full"
+                      className="w-full sm:w-auto sm:min-w-[160px] mx-auto hover:border-destructive/40 hover:bg-destructive/10 hover:text-destructive"
                       onClick={handleLogout}
                     >
                       Logout
                     </Button>
-                  </div>
-
-                  <Separator />
-
-                  {/* Back to Home */}
-                  <div className="w-full">
-                     <Link to="/" >
-                        <Button variant="link" className="w-full">
-                           <Home className="mr-2 h-4 w-4"/>
-                           Back to Home
-                        </Button>
-                     </Link>
                   </div>
 
                 </div>

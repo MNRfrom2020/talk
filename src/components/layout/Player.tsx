@@ -866,7 +866,7 @@ const ExpandedPlayerDesktop = ({ setShortcutsOpen, shortcutsOpen }: { setShortcu
     // volume row. `safe center` keeps it centered when it fits; plain
     // items-center would trap the top out of reach on overflow.
     <div className="flex h-full w-full justify-center gap-16 overflow-y-auto p-8 [align-items:safe_center]">
-       <motion.div layoutId="player-image" className="relative aspect-square w-full max-w-sm">
+       <motion.div layoutId="player-image" className="relative aspect-square w-full max-w-sm max-h-[60dvh]">
         <PodcastCover
           podcast={currentTrack}
           alt={currentTrack.title}
@@ -1062,7 +1062,7 @@ export default function Player() {
           isExpanded
             // dvh rather than h-screen: on mobile the browser bar changes the
             // usable height, and 100vh ran under the home indicator.
-            ? "bottom-0 top-0 h-[100dvh]"
+            ? "top-0 h-[100dvh]"
             : "h-24 bottom-[var(--bottom-nav-height)] md:bottom-0",
         )}
         style={

@@ -3,7 +3,9 @@
 import { usePlayer } from "@/context/PlayerContext";
 import CategorySection from "./CategorySection";
 
-export default function HistoryList() {
+type SectionLayout = "grid" | "row";
+
+export default function HistoryList({ layout = "grid" }: { layout?: SectionLayout }) {
   const { history } = usePlayer();
 
   if (history.length === 0) {
@@ -21,5 +23,15 @@ export default function HistoryList() {
     );
   }
 
-  return <CategorySection title="Recently Played" podcasts={history} />;
+  // The history is already complete in memory, so a scrolling row must not
+  // arm its paging sentinel — it would query for a category named after this
+  // section and append nothing.
+  return (
+    <CategorySection
+      title="Recently Played"
+      podcasts={history}
+      layout={layout}
+      rowPaging={false}
+    />
+  );
 }

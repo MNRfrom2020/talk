@@ -6,8 +6,13 @@ import { getDownloadedPodcastIds } from "@/lib/idb";
 import { subscribeToDownloads } from "@/lib/download-events";
 import type { Playlist } from "@/lib/types";
 import PlaylistCard from "./PlaylistCard";
+import PodcastRow, { ROW_ITEM } from "@/components/podcasts/PodcastRow";
 
-export default function DownloadedPlaylistSection() {
+export default function DownloadedPlaylistSection({
+  layout = "grid",
+}: {
+  layout?: "grid" | "row";
+}) {
   const { playlists } = usePlaylist();
   const [downloadedPlaylists, setDownloadedPlaylists] = useState<Playlist[]>([]);
 
@@ -45,6 +50,21 @@ export default function DownloadedPlaylistSection() {
 
   if (downloadedPlaylists.length === 0) {
     return null;
+  }
+
+  // The whole list is already in memory, so the row needs no sentinel — only
+  // the scroll. The `ROW_ITEM` wrapper gives each card its fixed width and
+  // `shrink-0`, so a narrow viewport scrolls them instead of squeezing them.
+  if (layout === "row") {
+    return (
+      <PodcastRow title="Downloaded Playlists">
+        {downloadedPlaylists.map((playlist) => (
+          <div key={playlist.id} className={ROW_ITEM}>
+            <PlaylistCard playlist={playlist} />
+          </div>
+        ))}
+      </PodcastRow>
+    );
   }
 
   return (

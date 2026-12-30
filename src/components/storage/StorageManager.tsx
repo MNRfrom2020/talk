@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Sparkles, Trash2 } from "lucide-react";
+import { Trash2 } from "lucide-react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -11,8 +11,15 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { StorageSummary, PersistenceCard } from "@/components/storage/StorageSummary";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectSeparator,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { StorageSummary } from "@/components/storage/StorageSummary";
 import { StorageList } from "@/components/storage/StorageList";
 import type { useStorageManager } from "@/hooks/use-storage-manager";
 import type { StorageSort } from "@/hooks/use-storage-manager";
@@ -31,6 +38,8 @@ import { formatBytes, toBengaliDigits } from "@/lib/format";
 
 const NEVER_PLAYED_DAYS = 30;
 const STALE_DAYS = 60;
+const CLEANUP_STALE = "cleanup-stale";
+const CLEANUP_NEVER = "cleanup-never";
 
 interface PendingDelete {
   records: DownloadedAudioRecord[];
@@ -45,9 +54,15 @@ interface StorageManagerProps {
    * every blob and a second subscription to the same change events.
    */
   manager: ReturnType<typeof useStorageManager>;
+  requesting: boolean;
+  onRequestPersistence: () => void;
 }
 
-export function StorageManager({ manager }: StorageManagerProps) {
+export function StorageManager({
+  manager,
+  requesting,
+  onRequestPersistence,
+}: StorageManagerProps) {
   const {
     records,
     totals,
@@ -63,12 +78,10 @@ export function StorageManager({ manager }: StorageManagerProps) {
     remove,
     staleRecords,
     neverPlayedRecords,
-    askForPersistence,
   } = manager;
 
   const { toast } = useToast();
   const [pending, setPending] = useState<PendingDelete | null>(null);
-  const [requesting, setRequesting] = useState(false);
 
   const stale = useMemo(() => staleRecords(STALE_DAYS), [staleRecords]);
   const neverPlayed = useMemo(
@@ -105,20 +118,16 @@ export function StorageManager({ manager }: StorageManagerProps) {
     });
   };
 
-  const onRequestPersistence = async () => {
-    setRequesting(true);
-    try {
-      const result = await askForPersistence();
-      toast({
-        title: result === "granted" ? "সুরক্ষিত স্টোরেজ চালু হয়েছে" : "চালু করা যায়নি",
-        description:
-          result === "granted"
-            ? "জায়গা কমলেও ব্রাউজার আপনার ডাউনলোড মুছবে না।"
-            : "ব্রাউজার অনুমতি দেয়নি। ফাইল মুছে জায়গা ফাঁকা করা যাবে।",
-      });
-    } finally {
-      setRequesting(false);
+  const handleSortChange = (value: string) => {
+    if (value === CLEANUP_STALE) {
+      askToDelete(stale, true);
+      return;
     }
+    if (value === CLEANUP_NEVER) {
+      askToDelete(neverPlayed, true);
+      return;
+    }
+    setSort(value as StorageSort);
   };
 
   if (loading) {
@@ -132,9 +141,12 @@ export function StorageManager({ manager }: StorageManagerProps) {
 
   return (
     <div className="space-y-5">
-      <StorageSummary totals={totals} quota={quota} />
-
-      <PersistenceCard quota={quota} onRequest={onRequestPersistence} requesting={requesting} />
+      <StorageSummary
+        totals={totals}
+        quota={quota}
+        onRequestPersistence={onRequestPersistence}
+        requesting={requesting}
+      />
 
       {totals.pendingBackfill > 0 && (
         <p className="text-xs text-muted-foreground">
@@ -144,47 +156,40 @@ export function StorageManager({ manager }: StorageManagerProps) {
       )}
 
       {records.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-sm text-muted-foreground">সাজান</span>
-            <Select value={sort} onValueChange={(value) => setSort(value as StorageSort)}>
-              <SelectTrigger className="w-[190px]" aria-label="তালিকা সাজান">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="size">সবচেয়ে বড় আগে</SelectItem>
-                <SelectItem value="oldest">সবচেয়ে পুরোনো আগে</SelectItem>
-                <SelectItem value="stale">অনেকদিন শোনা হয়নি</SelectItem>
-                <SelectItem value="az">নাম অনুসারে</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div className="flex flex-wrap gap-2">
-            <QuickAction
-              icon={<Sparkles className="h-4 w-4" aria-hidden="true" />}
-              label={`${toBengaliDigits(STALE_DAYS)} দিনে শোনা হয়নি (${toBengaliDigits(stale.length)})`}
-              bytes={staleBytes}
-              disabled={!stale.length}
-              onClick={() => askToDelete(stale, true)}
-            />
-            <QuickAction
-              icon={<Sparkles className="h-4 w-4" aria-hidden="true" />}
-              label={`${toBengaliDigits(NEVER_PLAYED_DAYS)} দিনে কখনো শোনা হয়নি (${toBengaliDigits(neverPlayed.length)})`}
-              bytes={neverPlayedBytes}
-              disabled={!neverPlayed.length}
-              onClick={() => askToDelete(neverPlayed, true)}
-            />
-            <Button
-              variant="destructive"
-              size="sm"
-              disabled={!records.length || deleting}
-              onClick={() => askToDelete(records, true)}
-            >
-              <Trash2 className="h-4 w-4" aria-hidden="true" />
-              সব মুছুন
-            </Button>
-          </div>
+        <div className="flex min-w-0 flex-nowrap items-center gap-2">
+          <span className="shrink-0 whitespace-nowrap text-sm text-muted-foreground">
+            সাজান
+          </span>
+          <Select value={sort} onValueChange={handleSortChange}>
+            <SelectTrigger className="h-9 w-auto min-w-0 flex-1" aria-label="তালিকা সাজান">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="size">সবচেয়ে বড় আগে</SelectItem>
+              <SelectItem value="oldest">সবচেয়ে পুরোনো আগে</SelectItem>
+              <SelectItem value="stale">অনেকদিন শোনা হয়নি</SelectItem>
+              <SelectItem value="az">নাম অনুসারে</SelectItem>
+              <SelectSeparator />
+              <SelectItem value={CLEANUP_STALE} disabled={!stale.length}>
+                {`${toBengaliDigits(STALE_DAYS)} দিনে শোনা হয়নি (${toBengaliDigits(stale.length)})`}
+                {staleBytes > 0 ? ` · ${formatBytes(staleBytes)}` : ""}
+              </SelectItem>
+              <SelectItem value={CLEANUP_NEVER} disabled={!neverPlayed.length}>
+                {`${toBengaliDigits(NEVER_PLAYED_DAYS)} দিনে কখনো শোনা হয়নি (${toBengaliDigits(neverPlayed.length)})`}
+                {neverPlayedBytes > 0 ? ` · ${formatBytes(neverPlayedBytes)}` : ""}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+          <Button
+            variant="destructive"
+            size="sm"
+            className="shrink-0"
+            disabled={!records.length || deleting}
+            onClick={() => askToDelete(records, true)}
+          >
+            <Trash2 className="h-4 w-4" aria-hidden="true" />
+            সব মুছুন
+          </Button>
         </div>
       )}
 
@@ -213,32 +218,6 @@ export function StorageManager({ manager }: StorageManagerProps) {
         deleting={deleting}
       />
     </div>
-  );
-}
-
-function QuickAction({
-  icon,
-  label,
-  bytes,
-  disabled,
-  onClick,
-}: {
-  icon: React.ReactNode;
-  label: string;
-  bytes: number;
-  disabled: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <Button variant="outline" size="sm" disabled={disabled} onClick={onClick}>
-      {icon}
-      {label}
-      {bytes > 0 && (
-        <span className="ml-1 text-xs text-muted-foreground tabular-nums">
-          ({formatBytes(bytes)})
-        </span>
-      )}
-    </Button>
   );
 }
 
