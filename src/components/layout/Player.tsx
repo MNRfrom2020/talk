@@ -1,6 +1,3 @@
-
-
-
 import {
   ChevronDown,
   Moon,
@@ -21,6 +18,7 @@ import {
   Trash2,
   Loader2,
   Timer,
+  Share2,
 } from "lucide-react";
 import React, { useMemo, useState, useEffect } from "react";
 import { motion } from "framer-motion";
@@ -52,6 +50,7 @@ import { usePlayerShortcutBindings } from "@/hooks/use-player-shortcuts";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useToast } from "@/hooks/use-toast";
 import { fetchAudioBlob } from "@/lib/audio-download";
+import { formatPodcastLanguage } from "@/lib/format";
 import { saveAudio, getDownloadedPodcastIds, deleteAudio } from "@/lib/idb";
 import { subscribeToDownloads } from "@/lib/download-events";
 import type { Podcast } from "@/lib/types";
@@ -131,25 +130,76 @@ function useScrubberSwap() {
   ] as const;
 }
 
-const playbackRates = [1, 1.25, 1.5, 1.75, 2];
+const playbackRates = [0.75, 1, 1.25, 1.5, 1.75, 2];
 
-const ArtistLinks = ({ artists, onLinkClick }: { artists: string[], onLinkClick: () => void }) => {
+const toNameList = (value?: string | string[] | null): string[] => {
+  if (!value) return [];
+  const items = Array.isArray(value) ? value : [value];
+  return items.map((item) => item.trim()).filter(Boolean);
+};
+
+const PodcastCreditLinks = ({
+  artists,
+  platforms,
+  languageLabel,
+  className,
+  onNavigate,
+  centered,
+}: {
+  artists?: string | string[] | null;
+  platforms?: string[] | null;
+  languageLabel?: string | null;
+  className?: string;
+  onNavigate?: () => void;
+  centered?: boolean;
+}) => {
+  const artistList = toNameList(artists);
+  const platformList = toNameList(platforms);
+
+  if (artistList.length === 0 && platformList.length === 0 && !languageLabel) {
+    return null;
+  }
+
+  const handleClick = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    onNavigate?.();
+  };
+
   return (
-    <div className="truncate text-base text-muted-foreground">
-      {artists.map((artist, index) => (
-        <React.Fragment key={artist}>
-          <Link to={`/artists/${encodeURIComponent(artist)}`}
+    <div className={cn("flex items-center gap-1 min-w-0 truncate", centered ? "justify-center" : "justify-start", className)}>
+      {artistList.map((artist, index) => (
+        <React.Fragment key={`artist-${artist}-${index}`}>
+          <Link
+            to={`/artists/${encodeURIComponent(artist)}`}
             className="hover:underline"
-            onClick={(e) => {
-                e.stopPropagation();
-                onLinkClick();
-            }}
+            onClick={handleClick}
           >
             {artist}
           </Link>
-          {index < artists.length - 1 && ", "}
+          {index < artistList.length - 1 && ", "}
         </React.Fragment>
       ))}
+      {(artistList.length > 0 || platformList.length > 0) && languageLabel &&
+        " • "}
+      {artistList.length > 0 && platformList.length > 0 && " • "}
+      {platformList.map((platform, index) => (
+        <React.Fragment key={`platform-${platform}-${index}`}>
+          <Link
+            to={`/platforms/${encodeURIComponent(platform)}`}
+            className="hover:underline"
+            onClick={handleClick}
+          >
+            {platform}
+          </Link>
+          {index < platformList.length - 1 && ", "}
+        </React.Fragment>
+      ))}
+      {languageLabel && (
+        <span className="text-muted-foreground ml-0.5">
+          {(artistList.length > 0 || platformList.length > 0) && " • "}
+          {languageLabel}
+        </span>
+      )}
     </div>
   );
 };
@@ -301,7 +351,7 @@ const PlayerControls = ({ isExpanded = false }: { isExpanded?: boolean }) => {
     prevTrack, 
     seekForward, 
     seekBackward,
-    isPlaying 
+    isPlaying,
   } = usePlayer();
 
   const handleButtonClick =
@@ -416,6 +466,19 @@ const PlayerControls = ({ isExpanded = false }: { isExpanded?: boolean }) => {
     </div>
   );
 }
+
+const performShare = (currentTrack: Podcast | null, progress: number, toastFn: (args: { title: string; description?: string }) => void) => {
+  const shareUrl = currentTrack
+    ? `${window.location.origin}/podcasts/${currentTrack.id}${Math.floor(progress) > 0 ? `?t=${Math.floor(progress)}` : ""}`
+    : "";
+  if (shareUrl) {
+    navigator.clipboard.writeText(shareUrl);
+    toastFn({
+      title: Math.floor(progress) > 0 ? "Timestamp link copied" : "Link copied",
+      description: "A shareable link has been copied to your clipboard.",
+    });
+  }
+};
 
 const DownloadButton = ({ podcast, trigger = 0 }: { podcast: Podcast; trigger?: number }) => {
   const { toast } = useToast();
@@ -569,6 +632,7 @@ const ExpandedPlayerMobile = () => {
     toggleMute,
     setIsExpanded,
   } = usePlayer();
+  const { toast } = useToast();
 
   const RepeatButtonIcon = useMemo(() => {
     if (repeatMode === 'one') return Repeat1;
@@ -600,10 +664,6 @@ const ExpandedPlayerMobile = () => {
 
   if (!currentTrack) return null;
   
-  const artists = Array.isArray(currentTrack.artist)
-    ? currentTrack.artist
-    : [currentTrack.artist || "Unknown Artist"];
-
   // While nothing has loaded, `duration` is 0, so the scrubber falls back to
   // the stored length instead of showing 0:00 — see `shownDuration` below.
   const shownDuration = duration > 0 ? duration : currentTrack.duration ?? 0;
@@ -621,16 +681,27 @@ const ExpandedPlayerMobile = () => {
     // out of reach.
     <div className="h-full overflow-y-auto px-8">
       <div className="mx-auto flex min-h-full w-full max-w-sm flex-col justify-center gap-[clamp(1rem,2.5dvh,2rem)]">
-      <motion.div layoutId="player-image" className="relative mx-auto aspect-square w-[min(100%,calc(100dvh-360px))] max-w-sm">
+      <motion.div layoutId="player-image" className="relative mx-auto aspect-square w-full max-w-sm max-h-[50dvh]">
         <PodcastCover
           podcast={currentTrack}
           alt={currentTrack.title}
           className="w-full h-full object-cover rounded-md object-cover"
         />
+        {formatPodcastLanguage(currentTrack.language) && (
+          <span className="absolute bottom-2 right-2 z-10 pointer-events-none rounded-full bg-black/65 px-2 py-0.5 text-[11px] font-medium leading-none text-white/95 backdrop-blur-sm border border-white/10">
+            {formatPodcastLanguage(currentTrack.language)}
+          </span>
+        )}
       </motion.div>
       <div className="w-full overflow-hidden text-center">
         <h3 className="text-lg font-bold line-clamp-2">{currentTrack.title}</h3>
-        <ArtistLinks artists={artists} onLinkClick={() => setIsExpanded(false)} />
+        <PodcastCreditLinks
+          artists={currentTrack.artist}
+          platforms={currentTrack.platforms}
+          className="truncate text-base text-muted-foreground"
+          onNavigate={() => setIsExpanded(false)}
+          centered
+        />
       </div>
 
       <div className="mx-auto flex w-full max-w-sm flex-col items-center justify-center gap-4">
@@ -662,7 +733,7 @@ const ExpandedPlayerMobile = () => {
       </div>
       
       <div className="mx-auto w-full max-w-sm space-y-3">
-        <div className="flex w-full items-center justify-center gap-2">
+        <div className="flex w-full items-center justify-between gap-2">
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button variant="outline" className="h-10 w-10" onClick={(e) => e.stopPropagation()}>
@@ -689,16 +760,15 @@ const ExpandedPlayerMobile = () => {
               <RepeatButtonIcon className="h-5 w-5" />
             </Button>
             <DownloadButton podcast={currentTrack} />
-            <Popover>
-                <PopoverTrigger asChild>
-                  <Button variant="outline" size="icon" className="h-10 w-10" onClick={(e) => e.stopPropagation()}>
-                    <Volume2 className="h-5 w-5"/>
-                  </Button>
-                </PopoverTrigger>
-                <PopoverContent side="top" onClick={(e) => e.stopPropagation()} className="w-48 p-2 mb-2">
-                  {VolumeControl}
-                </PopoverContent>
-            </Popover>
+            <Button
+              variant="outline"
+              size="icon"
+              onClick={(e) => { e.stopPropagation(); performShare(currentTrack, progress, toast); }}
+              className="h-10 w-10"
+              aria-label="Share episode"
+            >
+              <Share2 className="h-5 w-5" />
+            </Button>
             <QueueSheet>
               <Button variant="outline" size="icon" className="h-10 w-10">
                 <ListMusic className="h-5 w-5" />
@@ -714,7 +784,7 @@ const ExpandedPlayerMobile = () => {
   );
 };
 
-const ExpandedPlayerDesktop = () => {
+const ExpandedPlayerDesktop = ({ setShortcutsOpen, shortcutsOpen }: { setShortcutsOpen: (open: boolean) => void; shortcutsOpen: boolean }) => {
     const {
     currentTrack,
     progress,
@@ -737,7 +807,6 @@ const ExpandedPlayerDesktop = () => {
   const remaining = Math.max(0, Math.floor((duration > 0 ? duration : currentTrack?.duration ?? 0) - progress));
 
   const [queueOpen, setQueueOpen] = useState(false);
-  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   // Bumped by the D shortcut so the download button performs the same action a
   // click would, including the delete confirmation.
   const [downloadRequest, setDownloadRequest] = useState(0);
@@ -792,11 +861,6 @@ const ExpandedPlayerDesktop = () => {
 
   if (!currentTrack) return null;
   
-  const artists = Array.isArray(currentTrack.artist)
-    ? currentTrack.artist
-    : [currentTrack.artist || "Unknown Artist"];
-
-
   return (
     // Same short-screen guard as mobile: scrolls instead of clipping the
     // volume row. `safe center` keeps it centered when it fits; plain
@@ -808,6 +872,11 @@ const ExpandedPlayerDesktop = () => {
           alt={currentTrack.title}
           className="w-full h-full object-cover rounded-md object-cover"
         />
+        {formatPodcastLanguage(currentTrack.language) && (
+          <span className="absolute bottom-2 right-2 z-10 pointer-events-none rounded-full bg-black/65 px-2 py-0.5 text-[11px] font-medium leading-none text-white/95 backdrop-blur-sm border border-white/10">
+            {formatPodcastLanguage(currentTrack.language)}
+          </span>
+        )}
       </motion.div>
 
       <div className="flex w-full max-w-sm flex-col items-center gap-6">
@@ -824,7 +893,13 @@ const ExpandedPlayerDesktop = () => {
         )}
         <div className="w-full overflow-hidden text-center">
           <h3 className="text-2xl font-bold line-clamp-none">{currentTrack.title}</h3>
-          <ArtistLinks artists={artists} onLinkClick={() => setIsExpanded(false)} />
+          <PodcastCreditLinks
+            artists={currentTrack.artist}
+            platforms={currentTrack.platforms}
+            className="truncate text-base text-muted-foreground"
+            onNavigate={() => setIsExpanded(false)}
+            centered
+          />
         </div>
         
         <div className="flex w-full flex-col items-center justify-center gap-2">
@@ -893,7 +968,15 @@ const ExpandedPlayerDesktop = () => {
                 Playlist
               </Button>
             </QueueSheet>
-            <ShortcutsButton onClick={() => setShortcutsOpen(true)} />
+            <Button
+              variant="outline"
+              size="icon"
+              onClick={(e) => { e.stopPropagation(); performShare(currentTrack, progress, toast); }}
+              className="h-10 w-10"
+              aria-label="Share episode"
+            >
+              <Share2 className="h-5 w-5" />
+            </Button>
         </div>
         <KeyboardShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
         {VolumeControl}
@@ -922,6 +1005,8 @@ export default function Player() {
   const isMobile = useIsMobile();
   const [showsRemaining, scrubberSwap] = useScrubberSwap();
   const miniRemaining = Math.max(0, Math.floor(duration - progress));
+  const languageLabel = formatPodcastLanguage(currentTrack?.language);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
   const handleVolumeChange = (value: number[]) => {
     setVolume(value[0]);
@@ -966,11 +1051,6 @@ export default function Player() {
     </div>
   )
   
-  const artists = Array.isArray(currentTrack.artist)
-    ? currentTrack.artist
-    : [currentTrack.artist || "Unknown Artist"];
-
-
   return (
     <>
       
@@ -1019,7 +1099,10 @@ export default function Player() {
       >
         <div className="flex h-full flex-col">
           {isExpanded && (
-            <div className={cn("absolute right-0 top-0 z-10 p-4")}>
+            <div className={cn("absolute right-0 top-0 z-10 p-4 flex items-center gap-2")}>
+              <div className="hidden sm:inline-flex">
+                <ShortcutsButton onClick={() => setShortcutsOpen(true)} />
+              </div>
               <Button
                 variant="ghost"
                 size="icon"
@@ -1035,7 +1118,7 @@ export default function Player() {
           )}
 
           {isExpanded ? (
-            isMobile ? <ExpandedPlayerMobile /> : <ExpandedPlayerDesktop />
+            isMobile ? <ExpandedPlayerMobile /> : <ExpandedPlayerDesktop setShortcutsOpen={setShortcutsOpen} shortcutsOpen={shortcutsOpen} />
           ) : (
              <div className="flex h-full items-center justify-between px-4 sm:px-6">
                 <div className="flex w-1/3 items-center gap-4 sm:w-1/4">
@@ -1066,16 +1149,12 @@ export default function Player() {
                     <h3 className="truncate text-sm font-semibold">
                       {currentTrack.title}
                     </h3>
-                     <div className="truncate text-xs text-muted-foreground">
-                        {artists.map((artist, index) => (
-                          <React.Fragment key={artist}>
-                            <Link to={`/artists/${encodeURIComponent(artist)}`} className="hover:underline">
-                              {artist}
-                            </Link>
-                            {index < artists.length - 1 && ', '}
-                          </React.Fragment>
-                        ))}
-                    </div>
+                    <PodcastCreditLinks
+                      artists={currentTrack.artist}
+                      platforms={currentTrack.platforms}
+                      languageLabel={languageLabel}
+                      className="truncate text-xs text-muted-foreground"
+                    />
                   </div>
                 </div>
 

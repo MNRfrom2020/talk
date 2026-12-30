@@ -4,7 +4,7 @@ import { Badge } from "@admin/components/ui/badge";
 import { CellActions } from "./columns";
 import type { Podcast } from "@admin/lib/types";
 import { format } from "date-fns";
-import { formatPodcastCredits } from "@/lib/format";
+import { formatPodcastCredits, formatPodcastLanguage } from "@/lib/format";
 import { formatDuration } from "@/lib/utils";
 
 interface AudioCardProps {
@@ -18,9 +18,11 @@ export default function AudioCard({ podcast, onEdit }: AudioCardProps) {
     : null;
   const credits = formatPodcastCredits(podcast.artist, podcast.platforms);
   const duration = formatDuration(podcast.duration);
+  const languageLabel = formatPodcastLanguage(podcast.language);
   const meta = [
     uploadedAt ? `Uploaded ${uploadedAt}` : null,
     duration,
+    languageLabel,
   ]
     .filter((part): part is string => Boolean(part))
     .join(" • ");

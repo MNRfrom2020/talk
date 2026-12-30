@@ -587,10 +587,10 @@ async function createPodcastInTransaction(
     `
       INSERT INTO podcasts
         (id, title, cover_art, audio_url,
-         audio_sources, cover_art_sources, duration, created_at)
+         audio_sources, cover_art_sources, duration, language, created_at)
       VALUES
         ($1::uuid, $2, $3, $4,
-         $5::text[], $6::text[], $7, $8::timestamptz)
+         $5::text[], $6::text[], $7, $8, $9::timestamptz)
       RETURNING id::text AS id
     `,
     [
@@ -601,6 +601,7 @@ async function createPodcastInTransaction(
       data.audio_sources ?? [],
       data.cover_art_sources ?? [],
       data.duration ?? null,
+      data.language ?? null,
       createdAt,
     ]
   )
@@ -646,6 +647,7 @@ function buildPodcastAssignments(
     add("cover_art_sources", data.cover_art_sources, "::text[]")
   }
   if (data.duration !== undefined) add("duration", data.duration ?? null)
+  if (data.language !== undefined) add("language", data.language ?? null)
   if (data.created_at !== undefined) {
     const createdAt = parseOptionalDateToIso(data.created_at)
     if (createdAt !== null) add("created_at", createdAt, "::timestamptz")

@@ -12,6 +12,8 @@ export type Podcast = {
   audioUrl: string;
   /** Length in seconds, read once from the file metadata. Null until scanned. */
   duration: number | null;
+  /** ISO 639-1 language code (e.g. "bn", "en", "hi", "ur", "ar"). Null when not set. */
+  language?: string | null;
   /** Alternate mirrors, tried in order when the primary link fails. */
   audioSources?: string[] | null;
   coverArtSources?: string[] | null;

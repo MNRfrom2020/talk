@@ -16,6 +16,8 @@ export type Podcast = {
   audioSources?: string[] | null;
   /** Length in seconds, stored by the admin scan. Null when not known yet. */
   duration?: number | null;
+  /** ISO 639-1 language code (e.g. "bn", "en", "hi", "ur", "ar"). Null when not set. */
+  language?: string | null;
 };
 
 export type Platform = {

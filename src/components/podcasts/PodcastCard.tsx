@@ -16,7 +16,7 @@ import type { Podcast } from "@/lib/types";
 import { usePlayer } from "@/context/PlayerContext";
 import { Card, CardContent } from "@/components/ui/card";
 import { cn, formatDuration } from "@/lib/utils";
-import { formatPodcastCredits } from "@/lib/format";
+import { formatPodcastCredits, formatPodcastLanguage } from "@/lib/format";
 import { Badge } from "../ui/badge";
 import {
   DropdownMenu,
@@ -164,7 +164,10 @@ export default function PodcastCard({
   
   const handleShare = (e: MouseEvent) => {
     e.stopPropagation();
-    const shareUrl = `${window.location.origin}/podcasts/${podcast.id}?embed=true`;
+    const isActive = currentTrack?.id === podcast.id;
+    const progressSeconds = playbackProgress[podcast.id] || 0;
+    const timestamp = isActive && progressSeconds > 0 ? `?t=${Math.floor(progressSeconds)}` : "";
+    const shareUrl = `${window.location.origin}/podcasts/${podcast.id}${timestamp}`;
     navigator.clipboard.writeText(shareUrl);
     toast({
       title: "Link Copied",
@@ -236,6 +239,7 @@ export default function PodcastCard({
   // `duration` below is the played-length from the player, which only exists
   // once an episode has been heard, so the two are deliberately separate.
   const durationLabel = formatDuration(podcast.duration);
+  const languageLabel = formatPodcastLanguage(podcast.language);
 
   const progress = playbackProgress[podcast.id] || 0;
   const duration = podcastDurations[podcast.id] || 0;
@@ -405,16 +409,23 @@ export default function PodcastCard({
               className="w-full h-full object-cover rounded-md object-cover"
               data-ai-hint={podcast.title}
             />
-             {downloadState === 'downloaded' && (
-              <div className="absolute bottom-1.5 right-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-primary/80 backdrop-blur-sm">
-                <Download className="h-3 w-3 text-primary-foreground" />
-              </div>
-            )}
-            {progressPercentage > 0 && (
-              <div className="absolute bottom-1 left-1 right-1">
-                 <Progress value={progressPercentage} className="h-1.5" />
-              </div>
-            )}
+            <div className="absolute bottom-1.5 left-1.5 right-1.5 flex items-center gap-1.5 z-10 pointer-events-none">
+              {downloadState === 'downloaded' && (
+                <div className="flex h-5 w-5 items-center justify-center rounded-full bg-primary/80 backdrop-blur-sm">
+                  <Download className="h-3 w-3 text-primary-foreground" />
+                </div>
+              )}
+              {progressPercentage > 0 && (
+                <div className="flex-1 min-w-0">
+                  <Progress value={progressPercentage} className="h-1.5" />
+                </div>
+              )}
+              {languageLabel && (
+                <span className="ml-auto shrink-0 rounded-full bg-black/65 px-1.5 py-0.5 text-[10px] font-medium leading-none text-white/95 backdrop-blur-sm border border-white/10">
+                  {languageLabel}
+                </span>
+              )}
+            </div>
           </div>
           <h3 className="h-12 font-semibold text-foreground line-clamp-2">
             {podcast.title}
@@ -422,11 +433,11 @@ export default function PodcastCard({
           <p className="h-5 min-w-0 truncate text-sm text-muted-foreground">
             {creditsText}
           </p>
-          {durationLabel && (
+          {durationLabel ? (
             <p className="mt-0.5 text-xs tabular-nums text-muted-foreground/80">
               {durationLabel}
             </p>
-          )}
+          ) : null}
           <div className="mt-2 flex h-6 flex-wrap gap-1 overflow-hidden">
             {podcast.categories.slice(0, 2).map((category) => (
               <Badge key={category} variant="secondary">

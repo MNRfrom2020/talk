@@ -245,7 +245,7 @@ export default function PlaylistAudioGrid({
                     <DropdownMenuItem
                       onClick={(e) => {
                         e.stopPropagation();
-                        const shareUrl = `${window.location.origin}/podcasts/${podcast.id}?embed=true`;
+                        const shareUrl = `${window.location.origin}/podcasts/${podcast.id}`;
                         navigator.clipboard.writeText(shareUrl);
                         toast({ title: "Link Copied" });
                       }}

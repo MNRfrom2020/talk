@@ -14,6 +14,7 @@ export interface AdminPodcast {
   category_uuids: string[]
   platforms: string[]
   platform_ids: string[]
+  language?: string | null
   coverArt: string
   audioUrl: string
   duration: number | null
@@ -60,6 +61,7 @@ export interface PublicPodcast {
   artist: string[]
   categories: string[]
   platforms: string[]
+  language?: string | null
   coverArt: string
   audioUrl: string
   audioSources: string[]
@@ -207,6 +209,7 @@ export function mapPublicPodcast(row: UnknownRow): PublicPodcast {
     artist: artists.map((entry) => entry.name),
     categories: categories.map((entry) => entry.name),
     platforms: platforms.map((entry) => entry.name),
+    language: nullableString(row.language),
     // Camel-case aliases used by src/lib/data.ts / src/lib/types.ts.
     coverArt,
     audioUrl,
@@ -281,6 +284,7 @@ export function mapAdminPodcast(row: UnknownRow): AdminPodcast {
     category_uuids: categories.map((entry) => entry.uuid).filter(Boolean),
     platforms: platforms.map((entry) => entry.name),
     platform_ids: platforms.map((entry) => entry.uuid).filter(Boolean),
+    language: nullableString(row.language),
     coverArt: stringOr(row.cover_art, ""),
     audioUrl: stringOr(row.audio_url, ""),
     duration: toDuration(row.duration),

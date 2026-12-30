@@ -764,6 +764,7 @@ function mapPublicPodcast(row) {
     artist: artists.map((entry) => entry.name),
     categories: categories.map((entry) => entry.name),
     platforms: platforms.map((entry) => entry.name),
+    language: nullableString(row.language),
     // Camel-case aliases used by src/lib/data.ts / src/lib/types.ts.
     coverArt,
     audioUrl,
@@ -819,6 +820,7 @@ function mapAdminPodcast(row) {
     category_uuids: categories.map((entry) => entry.uuid).filter(Boolean),
     platforms: platforms.map((entry) => entry.name),
     platform_ids: platforms.map((entry) => entry.uuid).filter(Boolean),
+    language: nullableString(row.language),
     coverArt: stringOr(row.cover_art, ""),
     audioUrl: stringOr(row.audio_url, ""),
     duration: toDuration(row.duration),
@@ -5036,6 +5038,7 @@ var podcastShape = {
   audio_sources: z.array(z.string()).optional(),
   cover_art_sources: z.array(z.string()).optional(),
   duration: durationSchema,
+  language: z.string().trim().min(1).max(10).optional().nullish(),
   created_at: optionalDateStringSchema
 };
 var createPodcastSchema = z.object(podcastShape).strict().transform((data, ctx) => normalizePodcastMirrors(data, ctx));
@@ -5050,6 +5053,7 @@ var updatePodcastSchema = z.object({
   audio_sources: z.array(z.string()).optional(),
   cover_art_sources: z.array(z.string()).optional(),
   duration: durationSchema,
+  language: z.string().trim().min(1).max(10).optional().nullish(),
   created_at: optionalDateStringSchema
 }).strict().transform((data, ctx) => normalizePodcastMirrors(data, ctx));
 var playlistShape = {
@@ -5225,6 +5229,7 @@ function podcastSelectColumns(publicOnly) {
     p.audio_sources,
     p.cover_art_sources,
     p.duration,
+    p.language,
     p.created_at,
     COALESCE((
       SELECT jsonb_agg(
@@ -5626,10 +5631,10 @@ async function createPodcastInTransaction(tx, admin, data, requestId) {
     `
       INSERT INTO podcasts
         (id, title, cover_art, audio_url,
-         audio_sources, cover_art_sources, duration, created_at)
+         audio_sources, cover_art_sources, duration, language, created_at)
       VALUES
         ($1::uuid, $2, $3, $4,
-         $5::text[], $6::text[], $7, $8::timestamptz)
+         $5::text[], $6::text[], $7, $8, $9::timestamptz)
       RETURNING id::text AS id
     `,
     [
@@ -5640,6 +5645,7 @@ async function createPodcastInTransaction(tx, admin, data, requestId) {
       data.audio_sources ?? [],
       data.cover_art_sources ?? [],
       data.duration ?? null,
+      data.language ?? null,
       createdAt
     ]
   );
@@ -5677,6 +5683,7 @@ function buildPodcastAssignments(data, values) {
     add("cover_art_sources", data.cover_art_sources, "::text[]");
   }
   if (data.duration !== void 0) add("duration", data.duration ?? null);
+  if (data.language !== void 0) add("language", data.language ?? null);
   if (data.created_at !== void 0) {
     const createdAt = parseOptionalDateToIso(data.created_at);
     if (createdAt !== null) add("created_at", createdAt, "::timestamptz");
@@ -8542,6 +8549,74 @@ async function handleCallback(request, config, db, fetchImpl = fetch, env = impo
 function isPathFamily(pathname, base) {
   return pathname === base || pathname.startsWith(`${base}/`);
 }
+function htmlEscape(value) {
+  return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
+}
+function ogFallbackHtml(appOrigin) {
+  const title = htmlEscape(appOrigin || "");
+  return `<!doctype html><html><head><meta charset="utf-8"><meta property="og:type" content="website"><meta property="og:title" content="${title}"><meta property="og:description" content=""><meta property="og:image" content=""><meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="${title}"><meta name="twitter:description" content=""><meta name="twitter:image" content=""></head><body></body></html>`;
+}
+function ogPodcastHtml(podcast, appOrigin) {
+  const title = htmlEscape(podcast.title);
+  const artistPart = htmlEscape(podcast.artist.join(", "));
+  const platformPart = htmlEscape(podcast.platforms.join(", "));
+  const languagePart = podcast.language ? ` \u2022 ${htmlEscape(podcast.language)}` : "";
+  const description = htmlEscape(`${artistPart}${platformPart.length > 0 ? " \u2022 " : ""}${platformPart}${languagePart}`);
+  const image = podcast.cover_art || "";
+  const url = `${appOrigin}/podcasts/${htmlEscape(podcast.id)}`;
+  return `<!doctype html><html><head><meta charset="utf-8"><meta property="og:type" content="music.song"><meta property="og:title" content="${title}"><meta property="og:description" content="${description}"><meta property="og:image" content="${htmlEscape(image)}"><meta property="og:url" content="${url}"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="${title}"><meta name="twitter:description" content="${description}"><meta name="twitter:image" content="${htmlEscape(image)}"></head><body></body></html>`;
+}
+async function handleOgPodcast(request, appOrigin, db) {
+  const url = new URL(request.url);
+  const id = url.searchParams.get("id");
+  if (!id || !isUuid(id)) {
+    return new Response(ogFallbackHtml(appOrigin), {
+      status: 200,
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "public, s-maxage=3600, stale-while-revalidate=86400"
+      }
+    });
+  }
+  try {
+    const podcast = await getPublicPodcast(db, id);
+    if (!podcast) {
+      return new Response(ogFallbackHtml(appOrigin), {
+        status: 200,
+        headers: {
+          "content-type": "text/html; charset=utf-8",
+          "cache-control": "public, s-maxage=3600, stale-while-revalidate=86400"
+        }
+      });
+    }
+    const html = ogPodcastHtml(
+      {
+        id: podcast.id,
+        title: podcast.title,
+        cover_art: podcast.cover_art,
+        artist: podcast.artist,
+        platforms: podcast.platforms,
+        language: podcast.language
+      },
+      appOrigin
+    );
+    return new Response(html, {
+      status: 200,
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "public, s-maxage=3600, stale-while-revalidate=86400"
+      }
+    });
+  } catch {
+    return new Response(ogFallbackHtml(appOrigin), {
+      status: 200,
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "public, s-maxage=3600, stale-while-revalidate=86400"
+      }
+    });
+  }
+}
 async function route(request) {
   let pathname;
   try {
@@ -8569,6 +8644,11 @@ async function route(request) {
         config2.appOrigin,
         getPublicPool()
       );
+    }
+    if (pathname === "/api/og-podcast" || pathname === "/api/og-podcast/") {
+      const config2 = loadPublicApiConfig();
+      appOrigin = config2.appOrigin;
+      return await handleOgPodcast(request, config2.appOrigin, getPublicPool());
     }
     if (isPathFamily(pathname, "/api/admin")) {
       const config2 = loadAdminApiConfig();

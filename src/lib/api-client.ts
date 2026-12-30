@@ -167,6 +167,7 @@ function mapPodcastRow(row: any) {
     audio_sources: audioSources,
     cover_art_sources: coverArtSources,
     duration: typeof row.duration === "number" ? row.duration : null,
+    language: row.language ?? null,
     created_at: row.created_at ?? "",
     artist,
     platforms,

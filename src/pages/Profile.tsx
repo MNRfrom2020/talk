@@ -331,7 +331,7 @@ export default function ProfilePage() {
   
   return (
     <SidebarProvider>
-       <div className="relative flex h-screen flex-col bg-background">
+       <div className="relative flex h-screen w-full flex-col bg-background">
         <MobileHeader />
         <div className="flex flex-1 overflow-hidden">
           <AppSidebar />

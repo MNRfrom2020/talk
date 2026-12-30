@@ -55,6 +55,7 @@ const mapPodcast = (item: any): Podcast => ({
   audioSources: toSourceList(item.audioSources ?? item.audio_sources),
   coverArtSources: toSourceList(item.coverArtSources ?? item.cover_art_sources),
   duration: typeof item.duration === "number" ? item.duration : null,
+  language: item.language ?? null,
   created_at: item.created_at ?? "",
   artist: Array.isArray(item.artist) ? item.artist : [],
   platforms: Array.isArray(item.platforms) ? item.platforms : [],

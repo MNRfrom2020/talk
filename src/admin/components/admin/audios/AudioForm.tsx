@@ -32,6 +32,7 @@ const PodcastFormSchema = z.object({
   audio_url: z.string().url("Must be a valid URL"),
   audio_sources: z.array(z.string()),
   cover_art_sources: z.array(z.string()),
+  language: z.string().trim().min(1).max(10).optional().nullish(),
   created_at: z.string().optional(),
 });
 
@@ -78,6 +79,7 @@ export default function AudioForm({
       audio_url: podcast?.audioUrl || "",
       audio_sources: [...(podcast?.audioSources || [])],
       cover_art_sources: [...(podcast?.coverArtSources || [])],
+      language: podcast?.language ?? "bn",
       created_at: getFormattedDate(podcast?.created_at),
     };
 
@@ -340,6 +342,26 @@ export default function AudioForm({
                 primaryUrl={coverArtValue}
                 primaryLabel="Cover Art URL"
               />
+              <FormMessage />
+            </FormItem>
+          )}
+        />
+        <FormField
+          control={form.control}
+          name="language"
+          render={({ field }) => (
+            <FormItem>
+              <FormLabel>Language</FormLabel>
+              <FormControl>
+                <select {...field} className="h-8 w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-sm transition-colors focus:border-ring focus:ring-offset-background disabled:cursor-not-allowed disabled:opacity-50">
+                  <option value="mul">মিশ্র (একাধিক ভাষা)</option>
+                  <option value="bn">বাংলা</option>
+                  <option value="en">ইংরেজি (English)</option>
+                  <option value="hi">হিন্দি (হিন্দী)</option>
+                  <option value="ur">উর্দু (اردু)</option>
+                  <option value="ar">আরবি (العربية)</option>
+                </select>
+              </FormControl>
               <FormMessage />
             </FormItem>
           )}

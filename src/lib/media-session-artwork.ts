@@ -81,6 +81,22 @@ export const buildMediaArtwork = (track: ArtworkSource | null | undefined): Medi
         },
       ];
     }
+    // Resolve protocol-relative (//host/...) and path-relative (/covers/x.jpg)
+    // URLs against the current origin so the lock screen can load them.
+    if (typeof window !== "undefined" && !candidate.startsWith("data:")) {
+      try {
+        const absolute = new URL(candidate, window.location.origin).href;
+        return [
+          {
+            src: absolute,
+            sizes: `${LOCK_SCREEN_SIZE}x${LOCK_SCREEN_SIZE}`,
+            type: mimeFromUrl(absolute, "image/jpeg"),
+          },
+        ];
+      } catch {
+        // Invalid relative URL: fall through to the app icon fallback.
+      }
+    }
   }
 
   return [{ src: APP_ICON, sizes: "512x512", type: "image/png" }];

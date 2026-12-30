@@ -103,3 +103,23 @@ export function formatPodcastCount(count?: number | null): string {
   }
   return `${count} ${count === 1 ? "podcast" : "podcasts"}`;
 }
+
+/**
+ * Native-script label for an ISO 639-1 language code.
+ * Unknown codes fall back to the uppercased code; missing/empty codes return null.
+ */
+const LANGUAGE_LABELS: Record<string, string> = {
+  mul: "মিশ্র",
+  bn: "বাং",
+  en: "EN",
+  hi: "हि",
+  ar: "ع",
+  ur: "اردو",
+};
+
+export const formatPodcastLanguage = (code?: string | null): string | null => {
+  if (!code || typeof code !== "string") return null;
+  const normalized = code.trim().toLowerCase();
+  if (!normalized) return null;
+  return LANGUAGE_LABELS[normalized] ?? normalized.toUpperCase();
+};

@@ -84,7 +84,7 @@ const ArtistDetailsPage = () => {
 
   return (
     <SidebarProvider>
-      <div className="flex h-screen min-w-0 flex-col bg-background">
+      <div className="flex h-screen w-full min-w-0 flex-col bg-background">
         <MobileHeader />
         <div className="flex flex-1 overflow-hidden">
           <AppSidebar />

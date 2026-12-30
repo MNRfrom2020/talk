@@ -15,6 +15,7 @@ function podcastSelectColumns(publicOnly: boolean): string {
     p.audio_sources,
     p.cover_art_sources,
     p.duration,
+    p.language,
     p.created_at,
     COALESCE((
       SELECT jsonb_agg(

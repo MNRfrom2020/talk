@@ -26,7 +26,7 @@ import {
 import type { Podcast } from "@admin/lib/types";
 import { deletePodcast } from "@admin/lib/actions";
 import { useToast } from "@admin/hooks/use-toast";
-import { formatPodcastCredits } from "@/lib/format";
+import { formatPodcastCredits, formatPodcastLanguage } from "@/lib/format";
 import { formatDuration } from "@/lib/utils";
 
 export const CellActions = ({
@@ -154,10 +154,14 @@ export const columns: ColumnDef<Podcast>[] = [
     accessorKey: "duration",
     header: () => <div className="text-right">Duration</div>,
     cell: ({ row }) => {
-      const duration = formatDuration(row.original.duration);
+      const podcast = row.original;
+      const duration = formatDuration(podcast.duration);
+      const languageLabel = formatPodcastLanguage(podcast.language);
       return (
         <div className="text-right font-medium tabular-nums">
-          {duration ?? ""}
+          {[duration, languageLabel]
+            .filter((part): part is string => Boolean(part))
+            .join(" • ")}
         </div>
       );
     },

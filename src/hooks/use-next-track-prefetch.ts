@@ -29,6 +29,15 @@ export function useNextTrackPrefetch(
     cancelRef.current = null;
 
     if (!enabled || !url) return;
+    // Respect the user's data-saver preference: never prefetch on metered
+    // connections.
+    if (
+      typeof navigator !== "undefined" &&
+      (navigator as Navigator & { connection?: { saveData?: boolean } })
+        .connection?.saveData === true
+    ) {
+      return;
+    }
 
     const controller = new AbortController();
     const timer = setTimeout(() => {

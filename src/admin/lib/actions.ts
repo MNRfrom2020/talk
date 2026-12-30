@@ -28,6 +28,7 @@ const PodcastFormSchema = z.object({
   // Alternate mirrors, managed by MirrorUrlList and cleaned before upload.
   audio_sources: mirrorListSchema.optional(),
   cover_art_sources: mirrorListSchema.optional(),
+  language: z.string().trim().min(1).max(10).optional().nullish(),
   created_at: z.string().optional(),
 });
 
@@ -66,6 +67,9 @@ export async function createPodcast(
         audio_url: data.audio_url,
         audio_sources: data.audio_sources ?? [],
         cover_art_sources: data.cover_art_sources ?? [],
+        ...(data.language !== undefined && data.language !== null
+          ? { language: data.language }
+          : {}),
         ...(data.created_at
           ? { created_at: new Date(data.created_at).toISOString() }
           : {}),
@@ -103,6 +107,9 @@ export async function updatePodcast(
   if (data.audio_sources !== undefined) payload.audio_sources = data.audio_sources;
   if (data.cover_art_sources !== undefined) {
     payload.cover_art_sources = data.cover_art_sources;
+  }
+  if (data.language !== undefined && data.language !== null) {
+    payload.language = data.language;
   }
   if (data.artist_uuids !== undefined) payload.artist_uuids = data.artist_uuids;
   if (data.category_uuids !== undefined) {

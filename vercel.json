@@ -7,6 +7,17 @@
     { "source": "/api/(.*)", "destination": "/api/index" },
     { "source": "/auth/callback", "destination": "/api/index" },
     {
+      "source": "/podcasts/:id",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": ".*(facebookexternalhit|Facebot|WhatsApp|TelegramBot|Twitterbot|Discordbot|LinkedInBot|Slackbot|Embedly|Pinterest|Googlebot|bingbot).*"
+        }
+      ],
+      "destination": "/api/og-podcast?id=:id"
+    },
+    {
       "source": "/((?!api/|api$|auth/callback|.*\\.[^/]+$).*)",
       "destination": "/index.html"
     }

@@ -196,6 +196,7 @@ const podcastShape = {
   audio_sources: z.array(z.string()).optional(),
   cover_art_sources: z.array(z.string()).optional(),
   duration: durationSchema,
+  language: z.string().trim().min(1).max(10).optional().nullish(),
   created_at: optionalDateStringSchema,
 }
 
@@ -216,6 +217,7 @@ export const updatePodcastSchema = z
     audio_sources: z.array(z.string()).optional(),
     cover_art_sources: z.array(z.string()).optional(),
     duration: durationSchema,
+    language: z.string().trim().min(1).max(10).optional().nullish(),
     created_at: optionalDateStringSchema,
   })
   .strict()

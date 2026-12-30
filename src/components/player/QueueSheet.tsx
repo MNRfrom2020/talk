@@ -11,33 +11,10 @@ import {
 } from "@/components/ui/sheet";
 import { usePlayer } from "@/context/PlayerContext";
 import { Button } from "@/components/ui/button";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { cn } from "@/lib/utils";
-import * as React from "react";
-import { Link } from "react-router-dom";
-
-const ArtistLinks = ({ artists, onLinkClick }: { artists: string[]; onLinkClick: () => void; }) => {
-  return (
-    <div className="truncate text-sm text-muted-foreground">
-      {artists.map((artist, index) => (
-        <React.Fragment key={artist}>
-          <Link to={`/artists/${encodeURIComponent(artist)}`}
-            className="hover:underline"
-            onClick={(e) => {
-              e.stopPropagation();
-              onLinkClick();
-            }}
-          >
-            {artist}
-          </Link>
-          {index < artists.length - 1 && ", "}
-        </React.Fragment>
-      ))}
-    </div>
-  );
-};
-
+import { formatPodcastCredits } from "@/lib/format";
+import type { ReactNode } from "react";
 
 /**
  * The queue is now controllable so the P shortcut can open and close it. An
@@ -49,7 +26,7 @@ export function QueueSheet({
   open,
   onOpenChange,
 }: {
-  children: React.ReactNode;
+  children: ReactNode;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
 }) {
@@ -81,13 +58,13 @@ export function QueueSheet({
             variant="ghost"
             size="icon"
             onClick={(e) => { e.stopPropagation(); toggleShuffle(); }}
-            className={cn("h-8 w-8", isShuffled && "text-primary bg-primary/10")}
+            className={cn("shrink-0 h-8 w-8", isShuffled && "text-primary bg-primary/10")}
           >
             <Shuffle className="h-5 w-5" />
           </Button>
         </SheetHeader>
         <div className="flex-1 overflow-hidden">
-          <ScrollArea className="h-full pr-4">
+          <div className="h-full overflow-y-auto overflow-x-hidden pr-2 sm:pr-4">
             <div className="flex flex-col gap-2">
               {currentTrack && (
                 <div>
@@ -103,15 +80,20 @@ export function QueueSheet({
                     <PodcastCover
               alt={currentTrack.title}
               podcast={currentTrack}
-              className="h-12 w-12 rounded-md"
+              className="shrink-0 h-12 w-12 rounded-md"
               width={48}
               height={48}
             />
-                    <div className="flex-1 overflow-hidden">
-                      <p className="truncate font-semibold text-primary">
+                    <div className="flex-1 min-w-0 overflow-hidden">
+                      <p className="line-clamp-2 break-words font-semibold text-primary">
                         {currentTrack.title}
                       </p>
-                      <ArtistLinks artists={Array.isArray(currentTrack.artist) ? currentTrack.artist : [currentTrack.artist || 'Unknown Artist']} onLinkClick={() => setIsExpanded(false)} />
+                      <p className="truncate text-sm text-muted-foreground">
+                        {formatPodcastCredits(
+                          Array.isArray(currentTrack.artist) ? currentTrack.artist : [currentTrack.artist || "Unknown Artist"],
+                          currentTrack.platforms,
+                        )}
+                      </p>
                     </div>
                   </div>
                 </div>
@@ -155,19 +137,24 @@ export function QueueSheet({
                         <PodcastCover
               alt={track.title}
               podcast={track}
-              className="h-12 w-12 rounded-md"
+              className="shrink-0 h-12 w-12 rounded-md"
               width={48}
               height={48}
             />
-                        <div className="flex-1 overflow-hidden">
-                          <p className="truncate font-semibold">{track.title}</p>
-                           <ArtistLinks artists={Array.isArray(track.artist) ? track.artist : [track.artist || 'Unknown Artist']} onLinkClick={() => setIsExpanded(false)} />
+                        <div className="flex-1 min-w-0 overflow-hidden">
+                          <p className="line-clamp-2 break-words font-semibold">{track.title}</p>
+                          <p className="truncate text-sm text-muted-foreground">
+                            {formatPodcastCredits(
+                              Array.isArray(track.artist) ? track.artist : [track.artist || "Unknown Artist"],
+                              track.platforms,
+                            )}
+                          </p>
                         </div>
                       </button>
                       <Button
                         variant="ghost"
                         size="icon"
-                        className="h-8 w-8 shrink-0 opacity-0 transition-opacity group-hover:opacity-100"
+                        className="h-8 w-8 shrink-0 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity"
                         onClick={() => removeFromQueue(track.id)}
                       >
                         <X className="h-4 w-4" />
@@ -181,7 +168,7 @@ export function QueueSheet({
                 </div>
               )}
             </div>
-          </ScrollArea>
+          </div>
         </div>
       </SheetContent>
     </Sheet>

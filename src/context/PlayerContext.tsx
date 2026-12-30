@@ -27,6 +27,7 @@ import { buildMediaAlbum, buildMediaArtwork } from "@/lib/media-session-artwork"
 
 const LISTENING_LOG_KEY = "listening_log";
 const PLAYER_VOLUME_KEY = "player_volume";
+const PLAYER_PLAYBACK_RATE_KEY = "player_playback_rate";
 const PODCAST_DURATIONS_KEY = "podcast_durations";
 const LAST_PLAYED_STORAGE_KEY = "last_played_podcast";
 
@@ -60,6 +61,36 @@ const trySetActionHandler = (
     navigator.mediaSession.setActionHandler(action as any, handler as any);
   } catch (error) {
     console.debug(`Media session action "${action}" is not supported here:`, error);
+  }
+};
+
+/**
+ * Updates the lock-screen / headset position state (duration, playbackRate,
+ * current position). Guarded so browsers that don't implement
+ * setPositionState never throw.
+ */
+function updateMediaSessionPosition(
+  duration: number,
+  position: number,
+  rate: number,
+): void {
+  if (
+    typeof navigator === "undefined" ||
+    !("mediaSession" in navigator) ||
+    typeof navigator.mediaSession.setPositionState !== "function"
+  ) {
+    return;
+  }
+  if (!Number.isFinite(duration) || duration <= 0) return;
+  if (!Number.isFinite(position) || position < 0) return;
+  try {
+    navigator.mediaSession.setPositionState({
+      duration,
+      playbackRate: rate > 0 ? rate : 1,
+      position: Math.min(position, duration),
+    });
+  } catch {
+    // Ignore errors from browsers that don't fully support setPositionState.
   }
 };
 
@@ -127,6 +158,7 @@ type RepeatMode = "off" | "one" | "all";
 
 interface PlayOptions {
   expand?: boolean;
+  startTime?: number;
 }
 
 interface PlayerContextType {
@@ -210,7 +242,20 @@ export const PlayerProvider = ({ children }: { children: React.ReactNode }) => {
   const [queue, setQueue] = useState<Podcast[]>([]);
   const [originalQueue, setOriginalQueue] = useState<Podcast[]>([]);
   const [isShuffled, setIsShuffled] = useState(false);
-  const [playbackRate, setPlaybackRateState] = useState(1);
+  const [playbackRate, setPlaybackRateState] = useState(() => {
+    try {
+      const stored = localStorage.getItem(PLAYER_PLAYBACK_RATE_KEY);
+      if (stored) {
+        const parsed = Number.parseFloat(stored);
+        if (Number.isFinite(parsed) && parsed >= 0.5 && parsed <= 3) {
+          return parsed;
+        }
+      }
+    } catch {
+      // Ignore localStorage errors and fall back to 1.
+    }
+    return 1;
+  });
   const [repeatMode, setRepeatMode] = useState<RepeatMode>("off");
   const [sleepTimer, setSleepTimerState] = useState<SleepTimerInfo>({
     timeLeft: null,
@@ -320,7 +365,7 @@ export const PlayerProvider = ({ children }: { children: React.ReactNode }) => {
         console.error("Failed to load local data", error);
       }
 
-      // Load volume, playback progress, and last played track
+      // Load volume, playback rate, playback progress, and last played track
       try {
         const storedVolume = localStorage.getItem(PLAYER_VOLUME_KEY);
         if (storedVolume) {
@@ -328,6 +373,14 @@ export const PlayerProvider = ({ children }: { children: React.ReactNode }) => {
           if (!isNaN(parsedVolume)) {
             setVolumeState(parsedVolume);
             if (audioRef.current) audioRef.current.volume = parsedVolume;
+          }
+        }
+        const storedRate = localStorage.getItem(PLAYER_PLAYBACK_RATE_KEY);
+        if (storedRate) {
+          const parsedRate = Number.parseFloat(storedRate);
+          if (Number.isFinite(parsedRate) && parsedRate >= 0.5 && parsedRate <= 3) {
+            setPlaybackRateState(parsedRate);
+            if (audioRef.current) audioRef.current.playbackRate = parsedRate;
           }
         }
         // Load playback progress from IndexedDB (with 1-month expiry).
@@ -589,13 +642,25 @@ export const PlayerProvider = ({ children }: { children: React.ReactNode }) => {
       // setAudioSource change identity, which re-ran the podcast-detail
       // effect and restarted the same track in a loop.
       const savedProgress = playbackProgressRef.current[track.id];
-      if (savedProgress && savedProgress > 0) {
-        setProgress(savedProgress);
+      // `startTime` from a shared link (?t=125) overrides saved progress for
+      // this play call only; it is not stored back to playbackProgressRef so
+      // switching to a different track later won't reuse a stale startTime.
+      const startTime = options.startTime;
+      let targetTime: number;
+      if (startTime !== undefined && Number.isFinite(startTime) && startTime >= 0) {
+        targetTime = startTime;
+      } else if (savedProgress && savedProgress > 0) {
+        targetTime = savedProgress;
+      } else {
+        targetTime = 0;
+      }
+      if (targetTime > 0) {
+        setProgress(targetTime);
         // Setting currentTime can only happen after metadata is loaded.
         const setTime = () => {
           if (audioRef.current) {
             try {
-              audioRef.current.currentTime = savedProgress;
+              audioRef.current.currentTime = targetTime;
             } catch {
               // Some streams reject seeking before they are seekable.
             }
@@ -604,7 +669,7 @@ export const PlayerProvider = ({ children }: { children: React.ReactNode }) => {
         };
         audioRef.current.addEventListener("loadedmetadata", setTime);
       } else {
-          setProgress(0);
+        setProgress(0);
       }
   
       if (options.expand) {
@@ -1018,6 +1083,7 @@ export const PlayerProvider = ({ children }: { children: React.ReactNode }) => {
     if (audioRef.current) {
       audioRef.current.currentTime = time;
       setProgress(time);
+      updateMediaSessionPosition(audioRef.current.duration, time, playbackRate);
     }
   };
 
@@ -1074,6 +1140,12 @@ const seekBackward = useCallback(() => {
       audioRef.current.playbackRate = rate;
     }
     setPlaybackRateState(rate);
+    try {
+      localStorage.setItem(PLAYER_PLAYBACK_RATE_KEY, String(rate));
+    } catch {
+      // Ignore localStorage errors.
+    }
+    updateMediaSessionPosition(audioRef.current?.duration ?? 0, audioRef.current?.currentTime ?? 0, rate);
   };
 
   // These three used to be plain functions reading `queue` from the render
@@ -1162,6 +1234,7 @@ const seekBackward = useCallback(() => {
       const currentTime = audioRef.current.currentTime;
       const currentDuration = audioRef.current.duration;
       setProgress(currentTime);
+      updateMediaSessionPosition(currentDuration, currentTime, playbackRate);
       
       if (currentTrack && !isNaN(currentDuration) && currentDuration > 0) {
         savePlaybackProgress(currentTrack.id, currentTime, currentDuration);

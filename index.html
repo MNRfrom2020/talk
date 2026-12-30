@@ -10,6 +10,16 @@
   <title>%VITE_APP_TITLE%</title>
   <meta name="description" content="%VITE_APP_DESCRIPTION%" />
 
+  <!-- Open Graph / Twitter Card fallbacks (static, for crawlers) -->
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="%VITE_APP_TITLE%" />
+  <meta property="og:description" content="%VITE_APP_DESCRIPTION%" />
+  <meta property="og:image" content="%VITE_APP_APPLE_ICON_URL%" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="%VITE_APP_TITLE%" />
+  <meta name="twitter:description" content="%VITE_APP_DESCRIPTION%" />
+  <meta name="twitter:image" content="%VITE_APP_APPLE_ICON_URL%" />
+
   <!-- Manifest -->
   <link rel="apple-touch-icon" href="%VITE_APP_APPLE_ICON_URL%" />
   <!-- iOS ignores the manifest for the add-to-home-screen label, so it needs the

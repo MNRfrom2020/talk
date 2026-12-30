@@ -24,7 +24,7 @@ export default function LibraryPage() {
   const { isExpanded } = usePlayer();
   return (
     <SidebarProvider>
-      <div className="flex h-screen flex-col bg-background">
+      <div className="flex h-screen w-full flex-col bg-background">
         <MobileHeader />
         <div className="flex flex-1 overflow-hidden">
           <AppSidebar />

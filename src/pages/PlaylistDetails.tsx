@@ -451,7 +451,7 @@ const PlaylistPage = () => {
   if (isPlaylistLoading) {
     return (
       <SidebarProvider>
-        <div className="flex h-screen flex-col bg-background">
+        <div className="flex h-screen w-full flex-col bg-background">
           <MobileHeader />
           <div className="flex flex-1 overflow-hidden">
             <AppSidebar />
@@ -470,7 +470,7 @@ const PlaylistPage = () => {
   if (!playlist && playlistError) {
     return (
       <SidebarProvider>
-        <div className="flex h-screen flex-col bg-background">
+        <div className="flex h-screen w-full flex-col bg-background">
           <MobileHeader />
           <div className="flex flex-1 overflow-hidden">
             <AppSidebar />
@@ -498,7 +498,7 @@ const PlaylistPage = () => {
   if (!playlist) {
     return (
       <SidebarProvider>
-        <div className="flex h-screen flex-col bg-background">
+        <div className="flex h-screen w-full flex-col bg-background">
           <MobileHeader />
           <div className="flex flex-1 overflow-hidden">
             <AppSidebar />
@@ -523,7 +523,7 @@ const PlaylistPage = () => {
 
   return (
     <SidebarProvider>
-      <div className="flex h-screen flex-col bg-background">
+      <div className="flex h-screen w-full flex-col bg-background">
         <MobileHeader />
         <div className="flex flex-1 overflow-hidden">
           <AppSidebar />

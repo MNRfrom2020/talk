@@ -1,11 +1,12 @@
 
 
 import { AnimatePresence } from "framer-motion";
-import { useParams, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import * as React from "react";
-import { Play } from "lucide-react";
+import { Play, Share2 } from "lucide-react";
 
 import { usePlayer } from "@/context/PlayerContext";
+import { useToast } from "@/hooks/use-toast";
 import AppSidebar from "@/components/layout/AppSidebar";
 import BottomNavBar from "@/components/layout/BottomNavBar";
 import Player from "@/components/layout/Player";
@@ -13,22 +14,33 @@ import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import MobileHeader from "@/components/layout/MobileHeader";
 import { Button } from "@/components/ui/button";
-import { formatPodcastCredits } from "@/lib/format";
+import { formatPodcastCredits, formatPodcastLanguage } from "@/lib/format";
+import { formatDuration } from "@/lib/utils";
+import { apiClient } from "@/lib/api-client";
+import type { Podcast } from "@/lib/types";
 import { usePodcast } from "@/context/PodcastContext";
-import CategorySection from "@/components/podcasts/CategorySection";
 import { Separator } from "@/components/ui/separator";
 import ResumePlayButton from "@/components/player/ResumePlayButton";
 import PodcastCover from "@/components/podcasts/PodcastCover";
+import PodcastCard from "@/components/podcasts/PodcastCard";
 
 
 const PodcastPage = () => {
   const { podcastId = "" } = useParams();
-  const { play, autoPlay, isExpanded, currentTrack } = usePlayer();
-  const { podcasts: allPodcasts } = usePodcast();
-  const podcast = allPodcasts.find((p) => p.id === podcastId);
+  const { play, isExpanded } = usePlayer();
+  const { toast } = useToast();
+  const { podcasts: allPodcasts, isLoading: podcastsLoading } = usePodcast();
+  const navigate = useNavigate();
 
   const [searchParams] = useSearchParams();
   const isEmbedView = searchParams.get("embed") === "true";
+  const startTimeRaw = Number(searchParams.get("t"));
+  const startTime = Number.isFinite(startTimeRaw) && startTimeRaw > 0 ? Math.floor(startTimeRaw) : undefined;
+  const isLongStartTime = startTime !== undefined && startTime >= 3600;
+
+  const cachedPodcast = allPodcasts.find((p) => p.id === podcastId);
+  const [fetchedPodcast, setFetchedPodcast] = React.useState<Podcast | null>(null);
+  const podcast = cachedPodcast ?? fetchedPodcast;
 
   const relatedPodcasts = React.useMemo(() => {
     if (!podcast) return [];
@@ -67,17 +79,71 @@ const PodcastPage = () => {
 
 
   React.useEffect(() => {
-    if (!podcast || isEmbedView) return;
-    // Already loaded (or playing) — re-running would revoke the audio source
-    // and restart the episode from the top.
-    if (currentTrack?.id === podcast.id) return;
-    autoPlay(podcast.id, allPodcasts);
-  }, [podcast, autoPlay, allPodcasts, isEmbedView, currentTrack?.id]);
+    if (isEmbedView || cachedPodcast || podcastsLoading) return;
+    if (podcastId === "") return;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const fetched = await apiClient.get("podcasts.php", {
+          action: "get",
+          id: podcastId,
+        });
+        if (cancelled) return;
+        setFetchedPodcast(fetched);
+      } catch {
+        if (!cancelled) setFetchedPodcast(null);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [podcastId, cachedPodcast, podcastsLoading, isEmbedView]);
+
+  const [displayedRelatedCount, setDisplayedRelatedCount] = React.useState(8);
+  const relatedSentinelRef = React.useRef<HTMLDivElement>(null);
+
+  React.useEffect(() => {
+    const sentinel = relatedSentinelRef.current;
+    if (!sentinel) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0].isIntersecting && displayedRelatedCount < relatedPodcasts.length) {
+          setDisplayedRelatedCount((prev) => Math.min(prev + 8, relatedPodcasts.length));
+        }
+      },
+      { threshold: 1.0 }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [displayedRelatedCount, relatedPodcasts.length]);
+
+  if (podcastsLoading) {
+    return (
+      <SidebarProvider>
+        <div className="flex h-screen w-full flex-col bg-background">
+          <MobileHeader />
+          <div className="flex flex-1 overflow-hidden">
+            <AppSidebar />
+            <SidebarInset className="flex flex-1 flex-col items-center justify-center">
+              <p className="text-muted-foreground">Loading podcast…</p>
+            </SidebarInset>
+          </div>
+          <AnimatePresence>
+            <Player />
+          </AnimatePresence>
+          <ResumePlayButton />
+          {!isExpanded && <BottomNavBar />}
+        </div>
+      </SidebarProvider>
+    );
+  }
 
   if (!podcast) {
     return (
       <SidebarProvider>
-        <div className="flex h-screen flex-col bg-background">
+        <div className="flex h-screen w-full flex-col bg-background">
           <MobileHeader />
           <div className="flex flex-1 overflow-hidden">
             <AppSidebar />
@@ -101,7 +167,11 @@ const PodcastPage = () => {
   }
   
   const creditsText = formatPodcastCredits(podcast.artist, podcast.platforms);
-
+  const languageLabel = formatPodcastLanguage(podcast.language);
+  // Ensure the active podcast is in the queue passed to play(): when the
+  // podcast was loaded via fallback API fetch (not in the cached first 50),
+  // prepend it so `playInternal` can find it.
+  const playQueue = cachedPodcast ? allPodcasts : [podcast, ...allPodcasts];
 
   if (isEmbedView) {
     return (
@@ -113,6 +183,11 @@ const PodcastPage = () => {
               alt={podcast.title}
               className="rounded-md object-cover w-full h-full"
             />
+            {languageLabel && (
+              <span className="absolute bottom-2 right-2 z-10 pointer-events-none rounded-full bg-black/65 px-2 py-0.5 text-[11px] font-medium leading-none text-white/95 backdrop-blur-sm border border-white/10">
+                {languageLabel}
+              </span>
+            )}
           </div>
           <div className="w-full max-w-sm text-center">
             <h3 className="text-2xl font-bold">{podcast.title}</h3>
@@ -131,11 +206,11 @@ const PodcastPage = () => {
                 onClick={() => {
                   // We don't prevent default, so the new tab opens.
                   // We just trigger the local play action.
-                  play(podcast.id, allPodcasts, { expand: true });
+                  play(podcast.id, playQueue, { expand: true, startTime });
                 }}
               >
                 <Play className="mr-2 h-5 w-5 fill-current" />
-                Play
+                {startTime ? `Play from ${formatDuration(startTime)}` : "Play"}
               </a>
             </Button>
         </div>
@@ -148,13 +223,13 @@ const PodcastPage = () => {
 
   return (
     <SidebarProvider>
-      <div className="flex h-screen flex-col bg-background">
+      <div className="flex h-screen w-full flex-col bg-background">
         <MobileHeader />
         <div className="flex flex-1 overflow-hidden">
           <AppSidebar />
           <SidebarInset className="flex flex-1 flex-col">
             <ScrollArea className="h-full">
-              <main className="space-y-8 p-4 sm:p-6 lg:p-8 pb-24 md:pb-8">
+              <main className="space-y-8 p-4 sm:p-6 lg:p-8 pt-24 sm:pt-6 lg:pt-8 pb-24 md:pb-8">
                 <div className="mx-auto flex max-w-4xl flex-col items-center gap-8 md:flex-row md:items-start">
                   <div className="relative aspect-square w-full max-w-xs shrink-0">
             <PodcastCover
@@ -162,43 +237,105 @@ const PodcastPage = () => {
               alt={podcast.title}
               className="rounded-lg object-cover w-full h-full"
             />
+            {languageLabel && (
+              <span className="absolute bottom-2 right-2 z-10 pointer-events-none rounded-full bg-black/65 px-2 py-0.5 text-[11px] font-medium leading-none text-white/95 backdrop-blur-sm border border-white/10">
+                {languageLabel}
+              </span>
+            )}
           </div>
                   <div className="flex flex-col items-center text-center md:items-start md:text-left">
-                    <p className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">
-                      Podcast
-                    </p>
-                    <h1 className="mt-2 font-headline text-4xl font-bold tracking-tight">
+                    <h1 className="mt-2 font-headline text-xl sm:text-2xl lg:text-3xl font-bold leading-snug tracking-tight">
                       {podcast.title}
                     </h1>
                     {creditsText ? (
-                      <h2 className="mt-4 text-xl font-medium text-muted-foreground">
-                        {creditsText}
+                      <h2 className="mt-4 text-sm sm:text-base font-medium text-muted-foreground">
+                        {podcast.artist.map((artist, i) => (
+                          <React.Fragment key={`artist-${i}`}>
+                            <Link
+                              to={`/artists/${encodeURIComponent(artist)}`}
+                              className="hover:text-foreground hover:underline transition-colors"
+                            >
+                              {artist}
+                            </Link>
+                            {i < podcast.artist.length - 1 && ", "}
+                          </React.Fragment>
+                        ))}
+                        {podcast.artist.length > 0 && (podcast.platforms?.length ?? 0) > 0 && " • "}
+                        {(podcast.platforms ?? []).map((platform, i) => (
+                          <React.Fragment key={`platform-${i}`}>
+                            <Link
+                              to={`/platforms/${encodeURIComponent(platform)}`}
+                              className="hover:text-foreground hover:underline transition-colors"
+                            >
+                              {platform}
+                            </Link>
+                            {i < (podcast.platforms ?? []).length - 1 && ", "}
+                          </React.Fragment>
+                        ))}
                       </h2>
                     ) : null}
                     <div className="mt-6 flex flex-wrap justify-center gap-2 md:justify-start">
                       {podcast.categories.map((category) => (
-                        <div
+                        <Link
                           key={category}
-                          className="rounded-full bg-secondary px-3 py-1 text-sm text-secondary-foreground"
+                          to={`/categories/${encodeURIComponent(category)}`}
+                          className="rounded-full bg-secondary px-3 py-1 text-sm text-secondary-foreground hover:bg-secondary/80 transition-colors cursor-pointer"
                         >
                           {category}
-                        </div>
+                        </Link>
                       ))}
                     </div>
-                    <Button
-                      onClick={() => play(podcast.id, allPodcasts, { expand: true })}
-                      className="mt-8 h-12 rounded-full px-8 text-lg"
-                    >
-                      <Play className="mr-2 h-5 w-5 fill-current" />
-                      Play
-                    </Button>
+                    <div className="mt-8 flex flex-wrap items-center gap-3 justify-center md:justify-start">
+                      <Button
+                        onClick={() => {
+                          play(podcast.id, playQueue, { expand: true, startTime });
+                          navigate("/");
+                        }}
+                        className="h-12 rounded-full px-8 text-lg whitespace-nowrap"
+                      >
+                        <Play className="mr-2 h-5 w-5 fill-current" />
+                        {startTime ? `Play from ${formatDuration(startTime)}` : "Play"}
+                      </Button>
+                      <Button
+                        variant="outline"
+                        className={isLongStartTime ? "h-12 rounded-full shrink-0 w-12 px-0 sm:w-auto sm:px-4" : "h-12 rounded-full shrink-0 px-4"}
+                        aria-label="Share"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const shareUrl = startTime
+                            ? `${window.location.origin}/podcasts/${podcast.id}?t=${startTime}`
+                            : `${window.location.origin}/podcasts/${podcast.id}`;
+                          navigator.clipboard.writeText(shareUrl);
+                          toast({
+                            title: "Link Copied",
+                            description: "A shareable link has been copied to your clipboard.",
+                          });
+                        }}
+                      >
+                        <Share2 className="h-4 w-4 mr-2" />
+                        <span className={isLongStartTime ? "hidden sm:inline" : ""}>Share</span>
+                      </Button>
+                    </div>
                   </div>
                 </div>
 
                 {relatedPodcasts.length > 0 && (
                    <div className="mx-auto max-w-6xl">
                      <Separator className="my-8"/>
-                     <CategorySection title="Related Audios" podcasts={relatedPodcasts} />
+                     <h2 className="text-xl font-headline font-bold tracking-tight mb-4">
+                      Related Audios
+                    </h2>
+                    <div className="grid grid-cols-2 gap-4 sm:gap-6 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6">
+                      {relatedPodcasts.slice(0, displayedRelatedCount).map((relatedPodcast) => (
+                        <PodcastCard
+                          key={relatedPodcast.id}
+                          podcast={relatedPodcast}
+                        />
+                      ))}
+                    </div>
+                    {displayedRelatedCount < relatedPodcasts.length && (
+                      <div ref={relatedSentinelRef} className="h-4 w-full" />
+                    )}
                    </div>
                 )}
               </main>
