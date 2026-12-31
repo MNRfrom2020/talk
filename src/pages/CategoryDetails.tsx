@@ -25,6 +25,7 @@ import { useUser } from "@/context/UserContext";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { usePlaylist } from "@/context/PlaylistContext";
 import PlaylistCard from "@/components/playlists/PlaylistCard";
+import PlaylistCardSkeleton from "@/components/skeletons/PlaylistCardSkeleton";
 import ResumePlayButton from "@/components/player/ResumePlayButton";
 import { useInfiniteScroll } from "@/hooks/use-infinite-scroll";
 import CatalogueErrorState from "@/components/CatalogueErrorState";
@@ -38,7 +39,7 @@ const CategoryPage = () => {
   const { isExpanded, play } = usePlayer();
   const { fetchPodcasts } = usePodcast();
   const { loading: userLoading } = useUser();
-  const { playlists: allPlaylists, getPodcastsForPlaylist } = usePlaylist();
+  const { playlists: allPlaylists, getPodcastsForPlaylist, isLoading: playlistsLoading } = usePlaylist();
 
   const [sortOrder, setSortOrder] = React.useState("newest");
   const [searchTerm, setSearchTerm] = React.useState("");
@@ -258,7 +259,16 @@ const CategoryPage = () => {
                   </TabsContent>
                   
                   <TabsContent value="playlists">
-                    {playlistsInCategory.length > 0 ? (
+                    {isLoading || playlistsLoading ? (
+                      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
+                        <PlaylistCardSkeleton />
+                        <PlaylistCardSkeleton />
+                        <PlaylistCardSkeleton />
+                        <PlaylistCardSkeleton />
+                        <PlaylistCardSkeleton />
+                        <PlaylistCardSkeleton />
+                      </div>
+                    ) : playlistsInCategory.length > 0 ? (
                       <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
                         {playlistsInCategory.map((playlist) => (
                           <PlaylistCard key={playlist.id} playlist={playlist} />

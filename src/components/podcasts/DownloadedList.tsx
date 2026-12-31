@@ -99,6 +99,7 @@ export default function DownloadedList({
   // `layout="infinite"` only ever slices the list it already has.
   return (
     <CategorySection
+      key={`downloads-${individualDownloads.map((p) => p.id).join(",")}`}
       title="Your Downloads"
       podcasts={individualDownloads}
       layout={layout}

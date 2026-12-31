@@ -7,7 +7,7 @@ import CategorySection from "./CategorySection";
 import HorizontalSectionSkeleton from "@/components/skeletons/HorizontalSectionSkeleton";
 
 export default function ForYouSection() {
-  const { history } = usePlayer();
+  const { history, historyLoaded } = usePlayer();
   const { fetchPodcasts } = usePodcast();
   const [suggestions, setSuggestions] = useState<Podcast[]>([]);
   const [isLoading, setIsLoading] = useState(false);
@@ -85,6 +85,15 @@ export default function ForYouSection() {
   // Keep rendering while loading, otherwise the first paint happens before
   // setIsLoading(true) has taken effect and the section unmounts itself —
   // taking the in-flight fetch with it.
+  //
+  // historyLoaded tells us whether PlayerContext has finished its initial
+  // IndexedDB hydration. Before that we show the skeleton so the section
+  // doesn't flip between null and content as history arrives. Once loaded
+  // and history is genuinely empty, return null for new users.
+  if (!historyLoaded) {
+    return <ForYouSkeleton />;
+  }
+
   if (history.length === 0) {
     return null;
   }

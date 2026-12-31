@@ -797,8 +797,6 @@ const ExpandedPlayerDesktop = ({ setShortcutsOpen, shortcutsOpen }: { setShortcu
     volume,
     setVolume,
     toggleMute,
-    toggleShuffle,
-    isShuffled,
     setIsExpanded,
     playbackError,
     isBuffering,
@@ -952,14 +950,6 @@ const ExpandedPlayerDesktop = ({ setShortcutsOpen, shortcutsOpen }: { setShortcu
               className={cn("h-10 w-10", repeatMode !== 'off' && "text-primary bg-primary/10")}
             >
               <RepeatButtonIcon className="h-5 w-5" />
-            </Button>
-            <Button
-              variant="outline"
-              size="icon"
-              onClick={(e) => { e.stopPropagation(); toggleShuffle(); }}
-              className={cn("h-10 w-10", isShuffled && "text-primary bg-primary/10")}
-            >
-              <Shuffle className="h-5 w-5" />
             </Button>
             <DownloadButton podcast={currentTrack} trigger={downloadRequest} />
             <QueueSheet open={queueOpen} onOpenChange={setQueueOpen}>

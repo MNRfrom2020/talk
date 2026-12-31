@@ -341,41 +341,18 @@ export default function PodcastCard({
               </DropdownMenuItem>
             )}
             {downloadState === "downloaded" && (
-              <>
-                <DropdownMenuItem
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    setDeleteOpen(true);
-                  }}
-                  className="text-destructive"
-                >
-                  <Trash2 className="mr-2 h-4 w-4" />
-                  Delete Download
-                </DropdownMenuItem>
-
-                <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
-                  <AlertDialogContent
-                    onClick={(event) => event.stopPropagation()}
-                    onOpenAutoFocus={(event) => {
-                      event.preventDefault();
-                      confirmDeleteRef.current?.focus();
-                    }}
-                  >
-                    <AlertDialogHeader>
-                      <AlertDialogTitle>ডাউনলোড মুছবেন?</AlertDialogTitle>
-                      <AlertDialogDescription>
-                        "{podcast.title}" এই ডিভাইস থেকে মুছে যাবে। পরে আবার ডাউনলোড করতে হবে।
-                      </AlertDialogDescription>
-                    </AlertDialogHeader>
-                    <AlertDialogFooter>
-                      <AlertDialogCancel>না</AlertDialogCancel>
-                      <AlertDialogAction ref={confirmDeleteRef} onClick={handleDeleteAudio}>
-                        হ্যাঁ, মুছুন
-                      </AlertDialogAction>
-                    </AlertDialogFooter>
-                  </AlertDialogContent>
-                </AlertDialog>
-              </>
+              <DropdownMenuItem
+                onSelect={(event) => {
+                  // Don't preventDefault: let Radix close the dropdown menu
+                  // when the item is selected. Defer the dialog open so Radix
+                  // releases its focus/pointer lock before the dialog mounts.
+                  requestAnimationFrame(() => setDeleteOpen(true));
+                }}
+                className="text-destructive"
+              >
+                <Trash2 className="mr-2 h-4 w-4" />
+                Delete Download
+              </DropdownMenuItem>
             )}
 
             {onRemove && playlistId && (
@@ -392,6 +369,28 @@ export default function PodcastCard({
             )}
           </DropdownMenuContent>
         </DropdownMenu>
+        <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
+          <AlertDialogContent
+            onClick={(event) => event.stopPropagation()}
+            onOpenAutoFocus={(event) => {
+              event.preventDefault();
+              confirmDeleteRef.current?.focus();
+            }}
+          >
+            <AlertDialogHeader>
+              <AlertDialogTitle>ডাউনলোড মুছবেন?</AlertDialogTitle>
+              <AlertDialogDescription>
+                "{podcast.title}" এই ডিভাইস থেকে মুছে যাবে। পরে আবার ডাউনলোড করতে হবে।
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>না</AlertDialogCancel>
+              <AlertDialogAction ref={confirmDeleteRef} onClick={handleDeleteAudio}>
+                হ্যাঁ, মুছুন
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
       </div>
 
       <button

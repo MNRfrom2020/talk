@@ -193,6 +193,7 @@ interface PlayerContextType {
   setVolume: (volume: number) => void;
   toggleMute: () => void;
   history: Podcast[];
+  historyLoaded: boolean;
   queue: Podcast[];
   setQueue: React.Dispatch<React.SetStateAction<Podcast[]>>;
   addToQueue: (track: Podcast) => void;
@@ -239,6 +240,7 @@ export const PlayerProvider = ({ children }: { children: React.ReactNode }) => {
   const [isBuffering, setIsBuffering] = useState(false);
   const [volume, setVolumeState] = useState(1);
   const [history, setHistory] = useState<Podcast[]>([]);
+  const [historyLoaded, setHistoryLoaded] = useState(false);
   const [queue, setQueue] = useState<Podcast[]>([]);
   const [originalQueue, setOriginalQueue] = useState<Podcast[]>([]);
   const [isShuffled, setIsShuffled] = useState(false);
@@ -363,6 +365,10 @@ export const PlayerProvider = ({ children }: { children: React.ReactNode }) => {
         setListeningLog(readJson<ListeningLog>(LISTENING_LOG_KEY, {}));
       } catch (error) {
         console.error("Failed to load local data", error);
+      } finally {
+        // Mark history as loaded so consumers (e.g. ForYouSection) can
+        // distinguish "still hydrating from IndexedDB" from "genuinely empty."
+        setHistoryLoaded(true);
       }
 
       // Load volume, playback rate, playback progress, and last played track
@@ -1568,6 +1574,7 @@ const seekBackward = useCallback(() => {
     setVolume,
     toggleMute,
     history,
+    historyLoaded,
     queue,
     setQueue,
     addToQueue,
@@ -1590,6 +1597,7 @@ const seekBackward = useCallback(() => {
     play, autoPlay, pause, togglePlay, nextTrack, prevTrack, playRandom,
     toggleShuffle, isShuffled, closePlayer, audioRef, progress, duration, seek,
     seekForward, seekBackward, handleProgressChange, volume, setVolume, toggleMute, history,
+    historyLoaded,
     queue, setQueue, addToQueue, playTrackFromQueue, removeFromQueue,
     moveTrackInQueue, playbackRate, setPlaybackRate, sleepTimer, setSleepTimer,
     listeningLog, repeatMode, setRepeatMode, toggleRepeatMode, playbackProgress,
