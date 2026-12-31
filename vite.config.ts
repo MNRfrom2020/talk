@@ -42,6 +42,18 @@ export default defineConfig(({ mode }) => {
   // is the only place it appears otherwise.
   const appName = env.VITE_APP_TITLE || "MNR Astory";
 
+  const faviconUrl = env.VITE_APP_FAVICON_URL || "/icons/astory/favicon.png";
+  const appleIconUrl = env.VITE_APP_APPLE_ICON_URL || "/icons/astory/pwa-512x512.png";
+  const pwa192Url = env.VITE_APP_PWA_192_URL || "/icons/astory/pwa-192x192.png";
+  const pwa512Url = env.VITE_APP_PWA_512_URL || "/icons/astory/pwa-512x512.png";
+
+  const includeAssetUrls = [...new Set(
+    [faviconUrl, appleIconUrl, pwa192Url, pwa512Url]
+      .filter((url) => !/^https?:\/\//i.test(url))
+      .map((url) => url.replace(/^\/+/, ""))
+      .concat("mnr.svg")
+  )];
+
   return {
     plugins: [
       react(),
@@ -60,7 +72,7 @@ export default defineConfig(({ mode }) => {
         // own — taking the playback queue with it, mid-listen.
         registerType: "prompt",
         injectRegister: null,
-        includeAssets: ["favicon.png", "mnr.svg", "apple-touch-icon.png"],
+        includeAssets: includeAssetUrls,
         manifest: {
           name: appName,
           short_name: env.VITE_APP_HEADER || appName,
@@ -72,17 +84,17 @@ export default defineConfig(({ mode }) => {
           id: "/",
           icons: [
             {
-              src: "pwa-192x192.png",
+              src: pwa192Url,
               sizes: "192x192",
               type: "image/png",
             },
             {
-              src: "pwa-512x512.png",
+              src: pwa512Url,
               sizes: "512x512",
               type: "image/png",
             },
             {
-              src: "pwa-512x512.png",
+              src: pwa512Url,
               sizes: "512x512",
               type: "image/png",
               purpose: "any maskable",

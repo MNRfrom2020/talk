@@ -10,7 +10,7 @@
  */
 
 /** The app's own icon, used when an episode has no cover. */
-const APP_ICON = "/pwa-512x512.png";
+const APP_ICON = import.meta.env.VITE_APP_PWA_512_URL || import.meta.env.VITE_APP_FAVICON_URL || "/icons/astory/pwa-512x512.png";
 
 /**
  * One declared size. A cover is a single file at a single resolution, so the
