@@ -2,7 +2,7 @@
 import { usePodcast } from "@/context/PodcastContext";
 import { apiClient } from "@/lib/api-client";
 import { cn } from "@/lib/utils";
-import { useMemo, useState, useEffect, useRef, useCallback } from "react";
+import { useMemo, useState, useEffect, useCallback } from "react";
 import { usePlaylist } from "@/context/PlaylistContext";
 import PlaylistCard from "../playlists/PlaylistCard";
 import PodcastRow, { ROW_ITEM } from "./PodcastRow";
@@ -69,7 +69,10 @@ export default function PodcastLibrary({
     INITIAL_VISIBLE_SECTIONS,
   );
   const [shuffledSections, setShuffledSections] = useState<SectionDefinition[]>([]);
-  const sectionLoaderRef = useRef<HTMLDivElement>(null);
+  // The sentinel as an element, not a ref object: the skeleton branch returns
+  // no sentinel, so a ref alone never changes identity when the real content
+  // mounts — the observer would be built once against `null` and never rebuilt.
+  const [loaderEl, setLoaderEl] = useState<HTMLDivElement | null>(null);
   const [isSectionLoading, setIsSectionLoading] = useState(false);
   const [isClient, setIsClient] = useState(false);
   const [platforms, setPlatforms] = useState<
@@ -105,7 +108,17 @@ export default function PodcastLibrary({
       .filter((p) => (p.podcast_count ?? 0) > 0)
       .map((p) => ({ type: "platform", name: p.name }));
 
-    const combined = [...categorySections, ...artistSections, ...platformSections];
+    // The taxonomy lists have no DISTINCT on name, so two rows with the same
+    // name would otherwise render two sections under one React key.
+    const seen = new Set<string>();
+    const combined = [...categorySections, ...artistSections, ...platformSections].filter(
+      (section) => {
+        const key = `${section.type}-${section.name}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      },
+    );
     setShuffledSections(shuffleArray(combined));
   }, [metadata, platforms]);
 
@@ -147,26 +160,25 @@ export default function PodcastLibrary({
   }, [isSectionLoading]);
 
   useEffect(() => {
+    if (!loaderEl || !hasMoreSections) return;
+    if (typeof IntersectionObserver === "undefined") return;
+
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries[0].isIntersecting && hasMoreSections && !isSectionLoading) {
+        if (
+          entries[0].isIntersecting &&
+          hasMoreSections &&
+          !isSectionLoading
+        ) {
           loadMoreSections();
         }
       },
       { rootMargin: "200px" },
     );
 
-    const loader = sectionLoaderRef.current;
-    if (loader) {
-      observer.observe(loader);
-    }
-
-    return () => {
-      if (loader) {
-        observer.unobserve(loader);
-      }
-    };
-  }, [hasMoreSections, isSectionLoading, loadMoreSections]);
+    observer.observe(loaderEl);
+    return () => observer.disconnect();
+  }, [loaderEl, hasMoreSections, isSectionLoading, loadMoreSections]);
 
 
   // Initial load shows skeletons for every fixed default section. Once the
@@ -266,7 +278,7 @@ export default function PodcastLibrary({
           />
         ))}
 
-        <div ref={sectionLoaderRef}>
+        <div ref={setLoaderEl}>
            {hasMoreSections && <Loader />}
         </div>
 
