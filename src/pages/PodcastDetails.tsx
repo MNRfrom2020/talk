@@ -230,7 +230,7 @@ const PodcastPage = () => {
           <SidebarInset className="flex flex-1 flex-col">
             <ScrollArea className="h-full">
               <main className="space-y-8 p-4 sm:p-6 lg:p-8 pt-24 sm:pt-6 lg:pt-8 pb-24 md:pb-8">
-                <div className="mx-auto flex max-w-4xl flex-col items-center gap-8 md:flex-row md:items-start">
+                <div className="mx-auto flex max-w-4xl flex-col items-center gap-8 md:flex-row md:items-center">
                   <div className="relative aspect-square w-full max-w-xs shrink-0">
             <PodcastCover
               podcast={podcast}
