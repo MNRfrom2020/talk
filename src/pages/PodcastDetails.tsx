@@ -20,6 +20,7 @@ import { apiClient } from "@/lib/api-client";
 import type { Podcast } from "@/lib/types";
 import { usePodcast } from "@/context/PodcastContext";
 import { Separator } from "@/components/ui/separator";
+import { Skeleton } from "@/components/ui/skeleton";
 import ResumePlayButton from "@/components/player/ResumePlayButton";
 import PodcastCover from "@/components/podcasts/PodcastCover";
 import PodcastCard from "@/components/podcasts/PodcastCard";
@@ -40,6 +41,7 @@ const PodcastPage = () => {
 
   const cachedPodcast = allPodcasts.find((p) => p.id === podcastId);
   const [fetchedPodcast, setFetchedPodcast] = React.useState<Podcast | null>(null);
+  const [fallbackFetched, setFallbackFetched] = React.useState(false);
   const podcast = cachedPodcast ?? fetchedPodcast;
 
   const relatedPodcasts = React.useMemo(() => {
@@ -82,6 +84,8 @@ const PodcastPage = () => {
     if (isEmbedView || cachedPodcast || podcastsLoading) return;
     if (podcastId === "") return;
 
+    setFallbackFetched(false);
+
     let cancelled = false;
     (async () => {
       try {
@@ -93,6 +97,8 @@ const PodcastPage = () => {
         setFetchedPodcast(fetched);
       } catch {
         if (!cancelled) setFetchedPodcast(null);
+      } finally {
+        if (!cancelled) setFallbackFetched(true);
       }
     })();
 
@@ -113,21 +119,55 @@ const PodcastPage = () => {
           setDisplayedRelatedCount((prev) => Math.min(prev + 8, relatedPodcasts.length));
         }
       },
-      { threshold: 1.0 }
+      { threshold: 0.1, rootMargin: "200px" }
     );
     observer.observe(sentinel);
     return () => observer.disconnect();
   }, [displayedRelatedCount, relatedPodcasts.length]);
 
-  if (podcastsLoading) {
+  const isLoadingFallback =
+    podcastsLoading ||
+    (!isEmbedView && podcastId !== "" && !cachedPodcast && !fetchedPodcast && !fallbackFetched);
+
+  if (isLoadingFallback) {
     return (
       <SidebarProvider>
         <div className="flex h-screen w-full flex-col bg-background">
           <MobileHeader />
           <div className="flex flex-1 overflow-hidden">
             <AppSidebar />
-            <SidebarInset className="flex flex-1 flex-col items-center justify-center">
-              <p className="text-muted-foreground">Loading podcast…</p>
+            <SidebarInset className="flex flex-1 flex-col">
+              <ScrollArea className="h-full">
+                <main className="space-y-8 p-4 sm:p-6 lg:p-8 pt-24 sm:pt-6 lg:pt-8 pb-24 md:pb-8">
+                  <div className="mx-auto max-w-4xl space-y-8">
+                    {/* Hero skeleton matching PodcastCover + info column layout */}
+                    <div className="flex flex-col items-center gap-8 md:flex-row md:items-center">
+                      <div className="relative aspect-square w-full max-w-xs shrink-0">
+                        <Skeleton className="h-full w-full rounded-xl" />
+                      </div>
+                      <div className="flex flex-col items-center text-center md:items-start md:text-left gap-4">
+                        <Skeleton className="h-8 w-3/4" />
+                        <Skeleton className="h-4 w-48" />
+                        <Skeleton className="h-6 w-20 rounded-full" />
+                        <div className="flex flex-wrap items-center gap-3">
+                          <Skeleton className="h-11 w-40 rounded-full" />
+                          <Skeleton className="h-11 w-24 rounded-full" />
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Related Audios row skeleton */}
+                    <div className="space-y-8">
+                      <Skeleton className="h-6 w-36" />
+                      <div className="grid grid-cols-2 gap-4 sm:gap-6 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6">
+                        {[...Array(6)].map((_, index) => (
+                          <Skeleton key={index} className="aspect-[4/5] w-full rounded-lg" />
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </main>
+              </ScrollArea>
             </SidebarInset>
           </div>
           <AnimatePresence>

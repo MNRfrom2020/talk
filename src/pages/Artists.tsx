@@ -1,6 +1,5 @@
 import { useSearchParams } from "react-router-dom";
 import { AnimatePresence } from "framer-motion";
-import { Card } from "@/components/ui/card";
 import AppSidebar from "@/components/layout/AppSidebar";
 import BottomNavBar from "@/components/layout/BottomNavBar";
 import Player from "@/components/layout/Player";
@@ -15,7 +14,6 @@ import CatalogueGridSkeleton from "@/components/catalogue/CatalogueGridSkeleton"
 import CatalogueCard from "@/components/catalogue/CatalogueCard";
 import CatalogueErrorState from "@/components/CatalogueErrorState";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Mic, Radio } from "lucide-react";
 import type { Platform } from "@/lib/types";
 
@@ -168,25 +166,7 @@ const ArtistsPage = () => {
 
                   <TabsContent value="platforms" className="mt-0">
                     {platformsLoading ? (
-                      <div
-                        className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6"
-                        aria-busy="true"
-                        aria-label="Loading platforms"
-                      >
-                        {Array.from({ length: 12 }).map((_, index) => (
-                          <Card
-                            key={index}
-                            className="flex h-full min-h-[8.5rem] flex-col items-center justify-center gap-3 bg-card p-4"
-                            aria-hidden="true"
-                          >
-                            <Skeleton className="h-12 w-12 rounded-full" />
-                            <div className="flex w-full flex-col items-center gap-2">
-                              <Skeleton className="h-4 w-3/4" />
-                              <Skeleton className="h-3 w-1/2" />
-                            </div>
-                          </Card>
-                        ))}
-                      </div>
+                      <CatalogueGridSkeleton count={12} />
                     ) : platformsError ? (
                       <CatalogueErrorState
                         title="Could not load platforms"

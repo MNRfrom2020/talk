@@ -17,6 +17,9 @@ import { StorageManager } from "@/components/storage/StorageManager";
 import { useStorageManager } from "@/hooks/use-storage-manager";
 import { useToast } from "@/hooks/use-toast";
 import { useSearchParams } from "react-router-dom";
+import { Skeleton } from "@/components/ui/skeleton";
+import HorizontalSectionSkeleton from "@/components/skeletons/HorizontalSectionSkeleton";
+import PodcastGridSkeleton from "@/components/skeletons/PodcastGridSkeleton";
 
 export default function DownloadsPage() {
   const { isExpanded } = usePlayer();
@@ -30,7 +33,7 @@ export default function DownloadsPage() {
   // would mean two reads of every blob and two subscriptions to the same
   // change events.
   const storage = useStorageManager();
-  const { totals, quota } = storage;
+  const { totals, quota, loading } = storage;
   const { toast } = useToast();
   const [requesting, setRequesting] = useState(false);
 
@@ -49,6 +52,59 @@ export default function DownloadsPage() {
       setRequesting(false);
     }
   };
+
+  if (loading) {
+    return (
+      <SidebarProvider>
+        <div className="flex h-screen w-full min-w-0 flex-col bg-background">
+          <MobileHeader />
+          <div className="flex flex-1 overflow-hidden">
+            <AppSidebar />
+            <SidebarInset className="flex flex-1 flex-col">
+              <div className="page-scroll h-full min-h-0 min-w-0 overflow-x-hidden overflow-y-auto">
+                <main
+                  className={cn(
+                    "p-4 sm:p-6 lg:p-8",
+                    "pb-24 md:pb-8",
+                  )}
+                >
+                  <hr className="h-20 border-transparent md:hidden" />
+                  <div className="space-y-8">
+                    <div className="flex items-center justify-between">
+                      <h1 className="font-headline text-3xl font-bold tracking-tight">
+                        Downloads
+                      </h1>
+                    </div>
+
+                    <Tabs value={tab} onValueChange={setTab}>
+                      <TabsList>
+                        <TabsTrigger value="files">ফাইল</TabsTrigger>
+                        <TabsTrigger value="storage">স্টোরেজ</TabsTrigger>
+                      </TabsList>
+
+                      <TabsContent value="files" className="space-y-8">
+                        <Skeleton className="h-12 w-full rounded-lg" />
+                        <HorizontalSectionSkeleton title="Downloaded Playlists" kind="playlist" />
+                        <PodcastGridSkeleton count={12} />
+                      </TabsContent>
+
+                      <TabsContent value="storage">
+                        <Skeleton className="h-56 w-full rounded-xl" />
+                      </TabsContent>
+                    </Tabs>
+                  </div>
+                </main>
+              </div>
+            </SidebarInset>
+          </div>
+          <AnimatePresence>
+            <Player />
+          </AnimatePresence>
+          {!isExpanded && <BottomNavBar />}
+        </div>
+      </SidebarProvider>
+    );
+  }
 
   return (
     <SidebarProvider>

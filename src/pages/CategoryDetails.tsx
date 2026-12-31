@@ -53,6 +53,7 @@ const CategoryPage = () => {
     if (userLoading) return;
     setOffset(0);
     setHasMore(true);
+    setPodcasts([]);
     fetchCategoryPodcasts(0);
   }, [categoryName, userLoading]);
 

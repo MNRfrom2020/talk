@@ -15,6 +15,7 @@ import { useEffect, useState } from "react";
 import { usePlayer } from "@/context/PlayerContext";
 import { apiClient } from "@/lib/api-client";
 import type { Platform } from "@/lib/types";
+import { Skeleton } from "@/components/ui/skeleton";
 
 type PlatformFetchError = "not_found" | "failed" | null;
 
@@ -100,14 +101,23 @@ const PlatformDetailsPage = () => {
                 {/* Clears the fixed MobileHeader, which is hidden from md up. */}
                 <hr className="h-20 border-transparent md:hidden" />
                 {isLoading ? (
-                  <div className="mb-8 flex flex-col gap-5 sm:flex-row sm:items-center">
-                    <div className="w-full max-w-xl space-y-3">
-                      <div className="h-8 w-2/3" />
-                      <div className="h-4 w-full" />
-                      <div className="h-4 w-4/5" />
-                      <div className="h-3 w-24" />
+                  <>
+                    <div className="mb-8 flex flex-col gap-5 sm:flex-row sm:items-center">
+                      <Skeleton
+                        className="h-20 w-20 shrink-0 rounded-lg sm:h-28 sm:w-28"
+                      />
+                      <div className="flex min-w-0 flex-1 flex-col gap-1">
+                        <div className="h-8 w-56 sm:w-72" />
+                        <div className="mt-1 h-4 w-full max-w-sm" />
+                        <div className="mt-1 h-3 w-24" />
+                      </div>
                     </div>
-                  </div>
+                    <div className="flex w-full gap-1">
+                      <Skeleton className="h-9 w-20 rounded-md" />
+                      <Skeleton className="h-9 w-16 rounded-md" />
+                      <Skeleton className="h-9 w-12 rounded-md" />
+                    </div>
+                  </>
                 ) : error ? (
                   <div>
                     <h2 className="text-xl font-semibold tracking-tight">

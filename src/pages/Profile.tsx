@@ -31,6 +31,7 @@ import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
+import { Skeleton } from "@/components/ui/skeleton";
 import { usePlayer } from "@/context/PlayerContext";
 import { useUser } from "@/context/UserContext";
 import { useToast } from "@/hooks/use-toast";
@@ -351,8 +352,56 @@ export default function ProfilePage() {
 
   if (userLoading || !user.isLoggedIn) {
     return (
-      <div className="flex h-screen items-center justify-center">
-        <p>Loading profile...</p>
+      <div className="flex h-screen w-full flex-col bg-background">
+        <MobileHeader />
+        <div className="flex flex-1 overflow-hidden">
+          <AppSidebar />
+          <SidebarInset className="flex flex-1 flex-col">
+            <ScrollArea className="h-full">
+              <main
+                className={cn(
+                  "p-4 sm:p-6 lg:p-8",
+                  "pt-20 md:pt-8",
+                  "pb-24 md:pb-8",
+                )}
+              >
+                <div className="mx-auto max-w-2xl space-y-8">
+                  {/* Header skeleton */}
+                  <div className="flex flex-col items-center space-y-6">
+                    <div className="relative">
+                      <Skeleton className="h-32 w-32 rounded-full" />
+                    </div>
+                    <div className="text-center space-y-2">
+                      <Skeleton className="h-7 w-32" />
+                      <Skeleton className="h-10 w-full max-w-xs rounded-md" />
+                    </div>
+                  </div>
+
+                  {/* Stats section skeleton */}
+                  <div className="space-y-6">
+                    <Skeleton className="h-6 w-44" />
+                    <div className="w-full grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <Skeleton className="h-24 rounded-xl" />
+                      <Skeleton className="h-24 rounded-xl" />
+                      <Skeleton className="h-24 rounded-xl" />
+                    </div>
+                  </div>
+
+                  {/* Weekly Activity card skeleton */}
+                  <Skeleton className="h-56 w-full rounded-xl" />
+
+                  {/* Data Management card skeleton */}
+                  <Skeleton className="h-44 w-full rounded-xl" />
+                </div>
+              </main>
+            </ScrollArea>
+          </SidebarInset>
+        </div>
+        <AnimatePresence>
+          <Player />
+        </AnimatePresence>
+        <ResumePlayButton />
+        {!isExpanded && <BottomNavBar />}
       </div>
     );
   }

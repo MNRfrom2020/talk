@@ -122,16 +122,13 @@ export const PodcastProvider = ({ children }: { children: ReactNode }) => {
       setIsLoading(true);
       setError(null);
       try {
-        const [categoriesData, artistsData] = await Promise.all([
-          apiClient.get("categories.php", { action: "list" }),
-          apiClient.get("artists.php", { action: "list" }),
-        ]);
+        const meta = await apiClient.get("podcasts.php", { action: "meta" });
 
         if (cancelled) return;
 
         setMetadata({
-          artists: (artistsData || []).map((artist: any) => artist.name).filter(Boolean),
-          categories: (categoriesData || []).map((category: any) => category.name).filter(Boolean),
+          artists: meta.artists || [],
+          categories: meta.categories || [],
         });
 
         // Fetch initial "Recently Added" list (first page) ordered by created_at DESC
